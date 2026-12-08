@@ -1,37 +1,39 @@
-"""Run one experiment from its settings file: python run_experiments.py experiments/manysig_v1_pca.yaml"""
+"""Run all experiments of one settings file:  python run_experiments.py experiments/wisig_sms.yaml
+
+For every mode and every method in the file, split v2: per fold, the feature learner is trained on FIT only; the
+epoch (KAN/CNN), the number of clusters K and the threshold are chosen on VAL; TEST is scored once, at the end.
+TEST never helps choose anything. Results: results/<date>_<name>/<mode>_<method>/, and summary_all.csv for all."""
 
 import shutil
+import traceback
 import sys
 from datetime import date
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import torch
 import yaml
+from sklearn.metrics import roc_auc_score
 
 from data.load_manysig import load_manysig
-from data.splits import make_folds
+from data.load_singleday import load_singleday
+from data.data_split import make_folds_v2
+from data.wisig_sms_data_load import load_wisig_sms
 from detection.kmeans import KMeansDetector
 from evaluation.metrics import evaluate
-from feature_learning.cnn import CNNEncoder
+from feature_learning.cnn import CNNDecoder, CNNEncoder
 from feature_learning.kan import KANDecoder, KANEncoder
 from feature_learning.pca import PCAEncoder
 from ml_approach.ae import AETrainer
 from ml_approach.cl import CLTrainer
 from ml_approach.dc import DCTrainer
 from modality.raw_iq import raw_iq
+from modality.constellation_2d import constellation_2d
 
 METHODS = [("pca", "none"), ("kan", "ae"), ("kan", "dc"), ("kan", "cl"),
-           ("cnn", "dc"), ("cnn", "cl")]                    # (feature learner, ML approach) pairs so far
+            ("cnn", "ae"), ("cnn", "dc"), ("cnn", "cl")]     # (feature learner, ML approach) pairs so far
 METRICS = ["roc_auc", "f1", "precision", "recall", "accuracy", "ami", "nmi"]
-
-
-def score_fold(cfg, z_train, z_test, fold, meta):
-    """Detector + evaluation for one fold, given its features. The truth (meta) is used only here."""
-    detector = KMeansDetector(n_clusters=cfg["n_clusters"], seed=cfg["seed"]).fit(z_train)
-    scores, clusters = detector.score(z_test)
-    test_tx = meta["tx"].iloc[fold["test"]].to_numpy()
-    return evaluate(scores, clusters, test_tx == fold["unknown"], test_tx, cfg["threshold"])
 
 
 def make_encoder(cfg, size):
@@ -46,8 +48,11 @@ def make_encoder(cfg, size):
 def make_trainer(cfg, encoder, size):
     """The ML approach that trains the encoder. This is the only part that differs between AE, DC and CL."""
     if cfg["ml_approach"] == "ae":
-        decoder = KANDecoder(n_features=cfg["n_features"], out_features=size,
-                             grid_size=cfg["grid_size"], spline_order=cfg["decoder_spline_order"])
+        if cfg["feature_learner"] == "kan":
+            decoder = KANDecoder(n_features=cfg["n_features"], out_features=size,
+                                 grid_size=cfg["grid_size"], spline_order=cfg["decoder_spline_order"])
+        else:                                               # cnn: the CNNEncoder backwards
+            decoder = CNNDecoder(n_features=cfg["n_features"])
         return AETrainer(encoder, decoder, lr=cfg["lr"], batch_size=cfg["batch_size"],
                          noise_std=cfg["noise_std"], seed=cfg["seed"], device=cfg["device"])
     if cfg["ml_approach"] == "dc":
@@ -61,61 +66,207 @@ def make_trainer(cfg, encoder, size):
                          device=cfg["device"])
 
 
+def load_data(cfg):
+    """(signals, meta) of the dataset named in the yaml."""
+    if cfg["dataset"] == "wisig_sms":                       # built from the raw tars first if the .npz isn't there
+        return load_wisig_sms(equalized=cfg["equalized"], transmitters=cfg["transmitters"], days=cfg.get("days"),
+                              n=cfg["n_per_day"], path=cfg["data_file"], raw_root=cfg["raw_root"])
+    if cfg["dataset"] == "singleday":
+        return load_singleday(equalized=cfg["equalized"], receivers=cfg["receivers"])
+    if cfg["dataset"] == "manysig":
+        return load_manysig(equalized=cfg["equalized"], receivers=cfg["receivers"])
+    raise ValueError(f"Unknown dataset: {cfg['dataset']}")
 
-def run(config_path):
-    cfg = yaml.safe_load(Path(config_path).read_text())
+
+def make_input(cfg, signals):
+    """The modality: what the feature learner sees. Per signal, no labels."""
+    if cfg["modality"] == "raw_iq":
+        return raw_iq(signals, norm=cfg["norm"])
+    if cfg["modality"] == "constellation_2d":
+        return constellation_2d(signals, bins=cfg["bins"])
+    raise ValueError(f"Unknown modality: {cfg['modality']}")
+
+
+def val_aucs(scores, val_tx, val_devices):
+    """ROC-AUC of each validation device's VAL signals against all known VAL signals (one number per device)."""
+    known = ~np.isin(val_tx, val_devices)
+    aucs = []
+    for device in val_devices:
+        pick = known | (val_tx == device)
+        aucs.append(roc_auc_score(val_tx[pick] == device, scores[pick]))
+    return aucs
+
+
+def choose_k(cfg, z_fit, z_val, val_tx, val_devices):
+    """For every K in the grid: K-means on FIT, score VAL, mean ROC-AUC over the validation devices.
+    K = the best mean (the smaller K if two are exactly equal). Returns K, its detector, its VAL scores, the curve."""
+    curve, fitted = [], {}
+    for n_clusters in cfg["k_grid"]:
+        detector = KMeansDetector(n_clusters=n_clusters, seed=cfg["seed"]).fit(z_fit)
+        scores, _ = detector.score(z_val)
+        aucs = val_aucs(scores, val_tx, val_devices)
+        curve.append({"K": n_clusters, **{f"auc_{d}": a for d, a in zip(val_devices, aucs)},
+                      "auc_mean": float(np.mean(aucs))})
+        fitted[n_clusters] = (detector, scores)
+    best = max(curve, key=lambda row: row["auc_mean"])
+    for row in curve:
+        row["chosen"] = row["K"] == best["K"]
+    detector, scores = fitted[best["K"]]
+    return best["K"], detector, scores, curve
+
+
+def choose_threshold(cfg, val_scores, val_tx, val_devices):
+    """The score above which a signal is called unknown (used by F1, precision, recall, accuracy)."""
+    if cfg["threshold_rule"] == "val_q95":                  # 95% of the known VAL signals score at or below it
+        threshold = float(np.quantile(val_scores[~np.isin(val_tx, val_devices)], 0.95))
+        if threshold >= 1.0:
+            # More than 5% of the known VAL signals lie beyond every FIT member of their cluster (score 1.0, the
+            # highest possible). No cut can then give 5%; "> 1.0" would call nothing unknown. So every signal at
+            # 1.0 is called unknown, and val_false_alarms (in folds.csv) shows the rate this gives on known VAL.
+            threshold = float(np.nextafter(1.0, 0.0))
+        return threshold
+    if cfg["threshold_rule"] == "fixed":                    # the old rule: one number for everything
+        return float(cfg["threshold"])
+    raise ValueError(f"Unknown threshold rule: {cfg['threshold_rule']}")
+
+
+def choose_on_val_then_test(cfg, z_fit, z_val, z_test, fold, val_tx, test_tx):
+    """For one set of features: choose K and the threshold on VAL, then score TEST once."""
+    n_clusters, detector, val_scores, curve = choose_k(cfg, z_fit, z_val, val_tx, fold["val_devices"])
+    threshold = choose_threshold(cfg, val_scores, val_tx, fold["val_devices"])
+    val_false_alarms = float(np.mean(val_scores[~np.isin(val_tx, fold["val_devices"])] > threshold))
+    scores, clusters = detector.score(z_test)
+    metrics = evaluate(scores, clusters, np.isin(test_tx, fold["unknown"]), test_tx, threshold)
+    return {"K": n_clusters, "threshold": threshold, "val_false_alarms": val_false_alarms, **metrics}, curve
+
+
+def run_method(cfg, x, tx, folds, out_dir):
+    """One method on one mode, all folds. Writes validation.csv, epochs.csv (KAN/CNN), summary.csv and, last,
+    folds.csv (one row per fold and epoch choice) into out_dir. Returns the folds table."""
     method = (cfg["feature_learner"], cfg["ml_approach"])
     if method not in METHODS:
         raise ValueError(f"Unknown feature learner + ML approach: {method}")
-
-    out_dir = Path("results") / f"{date.today():%Y-%m-%d}_{cfg['name']}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy(config_path, out_dir / "config.yaml")          # keep the exact settings next to the results
 
-    # Data, split and modality: done once, the same for every fold.
-    signals, meta = load_manysig(equalized=cfg["equalized"], receivers=cfg["receivers"])
-    x = raw_iq(signals, norm=cfg["norm"])
-    folds = make_folds(meta, cfg["split"])
-
-    rows = []
+    rows, val_rows, epoch_rows = [], [], []
     for k, fold in enumerate(folds):
-        x_train, x_test = x[fold["train"]], x[fold["test"]]
-        print(f"--- fold {k} (unknown {fold['unknown']})")
+        x_fit, x_val, x_test = x[fold["fit"]], x[fold["val"]], x[fold["test"]]
+        val_tx, test_tx = tx[fold["val"]], tx[fold["test"]]
+        unknown = "+".join(fold["unknown"])
+        print(f"--- fold {k} (unknown {unknown}): fit {len(x_fit)}, val {len(x_val)}, test {len(x_test)}")
 
         if method == ("pca", "none"):
-            # One exact fit, so one checkpoint (epoch 0).
-            encoder = PCAEncoder(n_features=cfg["n_features"]).fit(x_train)
-            metrics = score_fold(cfg, encoder.encode(x_train), encoder.encode(x_test), fold, meta)
-            rows.append({"fold": k, "unknown": fold["unknown"], "epoch": 0, **metrics})
-            print("  ".join(f"{m} {metrics[m]:.3f}" for m in METRICS))
+            # One exact fit, nothing to choose about epochs.
+            encoder = PCAEncoder(n_features=cfg["n_features"]).fit(x_fit)
+            features = {"final": (0, encoder.encode(x_fit), encoder.encode(x_val), encoder.encode(x_test))}
 
         else:
-            # KAN or CNN, trained on x_train only (AE, DC or CL: only the trainer differs). Every eval_every
-            # epochs, score the test set and write it down; those scores never feed back into training.
+            # KAN or CNN, trained on FIT only. Every eval_every epochs: the features of FIT, VAL and TEST are kept,
+            # and the epoch is rated on VAL (K-means with k_for_epoch clusters, mean ROC-AUC of the validation
+            # devices). TEST is not looked at here.
             torch.manual_seed(cfg["seed"])                    # same starting weights every run
-            size = x_train[0].size                            # 2 x 256 = 512 numbers per signal
+            size = x_fit[0].size                              # 2 x 256 = 512 numbers per signal
             encoder = make_encoder(cfg, size)
             trainer = make_trainer(cfg, encoder, size)
-
+            kept = {}
             for epoch in range(1, cfg["n_epochs"] + 1):
-                loss = trainer.train_epoch(x_train)
-                if epoch % cfg["eval_every"] == 0:
-                    metrics = score_fold(cfg, encoder.encode(x_train), encoder.encode(x_test), fold, meta)
-                    rows.append({"fold": k, "unknown": fold["unknown"], "epoch": epoch, "loss": loss, **metrics})
-                    print(f"epoch {epoch:3d}  loss {loss:.5f}  roc_auc {metrics['roc_auc']:.3f}  "
-                          f"f1 {metrics['f1']:.3f}  ami {metrics['ami']:.3f}")
+                loss = trainer.train_epoch(x_fit)
+                if epoch % cfg["eval_every"] == 0 or epoch == cfg["n_epochs"]:
+                    z = (encoder.encode(x_fit), encoder.encode(x_val), encoder.encode(x_test))
+                    detector = KMeansDetector(n_clusters=cfg["k_for_epoch"], seed=cfg["seed"]).fit(z[0])
+                    auc = float(np.mean(val_aucs(detector.score(z[1])[0], val_tx, fold["val_devices"])))
+                    kept[epoch] = z
+                    epoch_rows.append({"fold": k, "unknown": unknown, "epoch": epoch, "loss": loss, "val_auc": auc})
+                    print(f"epoch {epoch:3d}  loss {loss:.5f}  VAL roc_auc (K={cfg['k_for_epoch']}) {auc:.3f}")
+            rated = [r for r in epoch_rows if r["fold"] == k]
+            best_epoch = max(rated, key=lambda r: (r["val_auc"], r["epoch"]))["epoch"]     # if tied, the later one
+            features = {"val_epoch": (best_epoch, *kept[best_epoch]),                     # epoch chosen on VAL
+                        "last_epoch": (cfg["n_epochs"], *kept[cfg["n_epochs"]])}          # no choice at all
+
+        for choice, (epoch, z_fit, z_val, z_test) in features.items():
+            result, curve = choose_on_val_then_test(cfg, z_fit, z_val, z_test, fold, val_tx, test_tx)
+            rows.append({"fold": k, "unknown": unknown, "choice": choice, "epoch": epoch, **result})
+            val_rows += [{"fold": k, "unknown": unknown, "choice": choice, "epoch": epoch, **row} for row in curve]
+            print(f"{choice}: epoch {epoch}, K {result['K']}, threshold {result['threshold']:.3f}   "
+                  + "  ".join(f"{m} {result[m]:.3f}" for m in METRICS))
 
     table = pd.DataFrame(rows)
-    table.to_csv(out_dir / "folds.csv", index=False)
-
-    # "final": the last epoch of every fold (honest). "best_checkpoint": per fold, the checkpoint with the best
-    # TEST roc_auc (old style, a leak; kept only to compare with the old table). For PCA they are the same.
-    final = table[table["epoch"] == table["epoch"].max()]
-    best = table.loc[table.groupby("fold")["roc_auc"].idxmax()]
-    summary = pd.concat({"final": final[METRICS].agg(["mean", "std"]).T,
-                         "best_checkpoint": best[METRICS].agg(["mean", "std"]).T}, axis=1)
+    pd.DataFrame(val_rows).to_csv(out_dir / "validation.csv", index=False)    # the VAL curve over K, per fold
+    if epoch_rows:
+        pd.DataFrame(epoch_rows).to_csv(out_dir / "epochs.csv", index=False)  # the VAL rating of every epoch
+    # Mean and std over the folds. PCA: "final". KAN/CNN: "val_epoch" (chosen on VAL) and "last_epoch".
+    columns = METRICS + ["K", "threshold", "val_false_alarms"]
+    summary = pd.concat({choice: group[columns].agg(["mean", "std"]).T for choice, group in table.groupby("choice")},
+                        axis=1)
     summary.to_csv(out_dir / "summary.csv")
     print(summary.round(3))
+    table.to_csv(out_dir / "folds.csv", index=False)       # written last: its presence means "this one is finished"
+    return table
+
+
+def mean_std(values, scale=1, digits=1):
+    """'mean ± std' over the folds (just the mean when there is only one fold)."""
+    if len(values) < 2:
+        return f"{scale * values.mean():.{digits}f}"
+    return f"{scale * values.mean():.{digits}f} ± {scale * values.std():.{digits}f}"
+
+
+def overview_rows(table, mode, name):
+    """One line per epoch choice for summary_all.csv: mean ± std over the folds, metrics in %."""
+    rows = []
+    for choice, group in table.groupby("choice"):
+        row = {"mode": mode, "method": name, "choice": choice, "folds": len(group)}
+        for m in METRICS:
+            row[m] = mean_std(group[m], scale=100)
+        row["K"] = mean_std(group["K"], digits=0)
+        row["threshold"] = mean_std(group["threshold"], digits=3)
+        row["val_false_alarms"] = mean_std(group["val_false_alarms"], scale=100)
+        rows.append(row)
+    return rows
+
+
+def run(config_path):
+    settings = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
+    if settings["split"] != "v2":
+        raise ValueError(f"This runner does split v2 only, not {settings['split']}")
+    shared = {key: value for key, value in settings.items() if key not in ("modes", "methods", "method_settings")}
+
+    top = Path("results") / f"{date.today():%Y-%m-%d}_{settings['name']}"
+    top.mkdir(parents=True, exist_ok=True)
+    shutil.copy(config_path, top / "config.yaml")             # keep the exact settings next to the results
+
+    # Data and modality: once, the same for every mode and method (the .npz is built first if it isn't there).
+    signals, meta = load_data(shared)
+    x = make_input(shared, signals)
+    tx = meta["tx"].to_numpy()
+
+    overview = []
+    for mode in settings["modes"]:
+        # Folds: once per mode, the same for every method.
+        folds = make_folds_v2(meta, mode, test_day=shared.get("test_day"), n_val_devices=shared["n_val_devices"],
+                              n_unknown=shared["n_unknown"], n_folds=shared.get("n_folds"),
+                              seed=shared["split_seed"])
+        print(f"===== mode {mode}: validation devices {folds[0]['val_devices']}, {len(folds)} folds")
+        for name in settings["methods"]:
+            out_dir = top / f"{mode}_{name}"
+            if (out_dir / "folds.csv").exists():                 # finished earlier today (the run was restarted)
+                print(f"===== mode {mode}, {name}: already done, skipped")
+                overview += overview_rows(pd.read_csv(out_dir / "folds.csv"), mode, name)
+                continue
+            print(f"===== mode {mode}, {name}")
+            cfg = {**shared, **settings["method_settings"][name], "mode": mode}
+            try:
+                table = run_method(cfg, x, tx, folds, out_dir)
+                overview += overview_rows(table, mode, name)
+            except Exception:                                    # one failing method should not stop the others
+                error = traceback.format_exc()
+                print(error)
+                with open(top / "errors.txt", "a") as f:
+                    f.write(f"===== mode {mode}, {name}\n{error}\n")
+
+    overview = pd.DataFrame(overview)
+    overview.to_csv(top / "summary_all.csv", index=False, encoding="utf-8-sig")   # one line per mode, method, epoch choice
+    print(overview.to_string(index=False))
 
 
 if __name__ == "__main__":
