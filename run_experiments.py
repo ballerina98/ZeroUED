@@ -23,7 +23,7 @@ from data.wisig_sms_data_load import load_wisig_sms
 from detection.kmeans import KMeansDetector
 from evaluation.metrics import evaluate
 from feature_learning.cnn import CNNDecoder, CNNEncoder
-from feature_learning.kan import KANDecoder, KANEncoder
+from feature_learning.kan import KANDecoder, KANEncoder, KANWithPCABranch
 from feature_learning.pca import PCAEncoder
 from ml_approach.ae import AETrainer
 from ml_approach.cl import CLTrainer
@@ -39,8 +39,10 @@ METRICS = ["roc_auc", "f1", "precision", "recall", "accuracy", "ami", "nmi"]
 def make_encoder(cfg, size):
     """The feature learner that gets trained. This is the only part that differs between KAN and CNN."""
     if cfg["feature_learner"] == "kan":
-        return KANEncoder(in_features=size, n_features=cfg["n_features"],
-                          grid_size=cfg["grid_size"], spline_order=cfg["spline_order"])
+        kan = KANWithPCABranch if cfg.get("pca_branch") else KANEncoder     # pca_branch: the old "SVD init"
+        return kan(in_features=size, n_features=cfg["n_features"],
+                   grid_size=cfg["grid_size"], spline_order=cfg["spline_order"])
+    
     if cfg["feature_learner"] == "cnn":
         return CNNEncoder(n_features=cfg["n_features"])
 
@@ -70,7 +72,9 @@ def load_data(cfg):
     """(signals, meta) of the dataset named in the yaml."""
     if cfg["dataset"] == "wisig_sms":                       # built from the raw tars first if the .npz isn't there
         return load_wisig_sms(equalized=cfg["equalized"], transmitters=cfg["transmitters"], days=cfg.get("days"),
-                              n=cfg["n_per_day"], path=cfg["data_file"], raw_root=cfg["raw_root"])
+                              n=cfg["n_per_day"], path=cfg["data_file"], raw_root=cfg["raw_root"],
+                              scenario=cfg.get("scenario", "sms"))
+    
     if cfg["dataset"] == "singleday":
         return load_singleday(equalized=cfg["equalized"], receivers=cfg["receivers"])
     if cfg["dataset"] == "manysig":
@@ -167,6 +171,8 @@ def run_method(cfg, x, tx, folds, out_dir):
             torch.manual_seed(cfg["seed"])                    # same starting weights every run
             size = x_fit[0].size                              # 2 x 256 = 512 numbers per signal
             encoder = make_encoder(cfg, size)
+            if cfg.get("pca_branch"):
+                encoder.fit_branch(x_fit)                     # PCA of the FIT signals, once, before training
             trainer = make_trainer(cfg, encoder, size)
             kept = {}
             for epoch in range(1, cfg["n_epochs"] + 1):

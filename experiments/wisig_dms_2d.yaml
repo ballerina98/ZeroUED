@@ -1,0 +1,43 @@
+# WiSig DMS (one random window per packet, inside the data symbols) on the 2D constellation: PCA, and the first
+# submission's best DMS setting (KAN + frozen PCA branch = its "SVD init", trained with DC). Mode A, first 3 folds.
+#     python run_experiments.py experiments/wisig_dms_2d.yaml
+# Results: results/<date>_wisig_dms_2d/<mode>_<method>/ and summary_all.csv
+name: wisig_dms_2d
+
+# --- Data: built from the raw tars on the first run (data/wisig_dms_make.py, a few minutes), then just loaded
+dataset: wisig_sms
+scenario: dms                    # dms = the data-symbol windows of the same packets (sms = the first 256 samples)
+equalized: false                 # DMS has only the raw version: no alignment, frequency-offset or channel step
+transmitters: ["5-1", "6-15", "7-11", "7-14", "8-3", "8-8", "10-11", "10-17",
+               "11-7", "12-20", "14-7", "14-10", "15-1", "16-16", "20-12", "20-19"]
+n_per_day: 500                   # windows per transmitter per day
+data_file: data/processed/wisig_16tx_500_dms.npz
+raw_root: data/raw/wisig_raw     # holds wifi_<day>/<k>.tar
+
+# --- Split v2 (data/data_split.py): as wisig_sms.yaml, but mode A only and the first 3 folds
+split: v2
+modes: [A]                       # A = the 4 days pooled
+test_day: null
+n_val_devices: 3
+n_unknown: 1
+n_folds: 3
+split_seed: 0
+
+# --- Modality
+modality: constellation_2d
+bins: 60
+
+# --- Detector, and the choices made on VAL (as wisig_sms.yaml)
+k_grid: [10, 40, 80, 120, 160, 200, 240, 320, 480]
+k_for_epoch: 160
+threshold_rule: val_q95
+threshold: 0.95
+seed: 0
+device: cuda                     # cpu on a machine without a GPU
+
+# --- Methods (kan_dc_pca = the old "DC KAN SVD Init": its config had 100 epochs, batch 50, lr 0.001, 20 groups)
+methods: [pca, kan_dc_pca]
+method_settings:
+  pca:        {feature_learner: pca, ml_approach: none, n_features: 20}
+  kan_dc_pca: {feature_learner: kan, ml_approach: dc, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+               n_groups: 20, update_every: 20, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}

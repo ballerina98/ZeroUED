@@ -6,6 +6,7 @@ import math
 import numpy as np
 import torch
 import torch.nn.functional as F
+from sklearn.decomposition import PCA
 
 
 # -----------------------------------------------------------------------------
@@ -301,9 +302,6 @@ class KANLinear(torch.nn.Module):
 # -----------------------------------------------------------------------------
 # Our part: the encoder (gives the features) and the decoder (used only for AE training).
 # -----------------------------------------------------------------------------
-
-# MY COMM: KAN encoder and its forward - the batches
-
 class KANEncoder(torch.nn.Module):
     """One KAN layer: a signal (2, 256), flattened to in_features numbers, becomes n_features numbers."""
 
@@ -314,9 +312,9 @@ class KANEncoder(torch.nn.Module):
     def forward(self, x):                                # torch (B, 2, 256) -> (B, n_features)
         return self.kan(x.reshape(len(x), -1))
 
-# MY COMM: encode: features for whole data sets - swithc to evaluation mode, finds where the encoder's number are (CPU or GPU), so inputs are there
-# PCAEncoder has an encode with the same input and output, so run_experiments.py gets features from PCA and from the KAN in exactly the same way. 
-# It is used at every test check (train and test features) and by DC to make its groups.
+# MY COMM: encode = forward for a whole set, when nothing is trained (detector every eval_every epochs,
+# DC's regrouping). Same call as PCAEncoder.encode, so the detector code is the same for PCA and KAN.
+# numpy in/out for K-means; no_grad: no training here (and .numpy() needs it); chunks: memory stays small.
 
     @torch.no_grad()
     def encode(self, x, batch_size=1024):
@@ -326,6 +324,28 @@ class KANEncoder(torch.nn.Module):
         out = [self(torch.from_numpy(x[i:i + batch_size]).to(device)).cpu()
                for i in range(0, len(x), batch_size)]
         return torch.cat(out).numpy()
+
+
+class KANWithPCABranch(KANEncoder):
+    """The first submission's "SVD init": features = KAN(x) + PCA(x). The PCA part is a Linear layer holding the
+    PCA directions of the FIT signals, frozen (never trained), bias 0, added without /10, as the old KANS_Encoder."""
+
+    def __init__(self, in_features, n_features, grid_size, spline_order):
+        super().__init__(in_features, n_features, grid_size, spline_order)
+        self.branch = torch.nn.Linear(in_features, n_features)
+        self.branch.requires_grad_(False)                # frozen: the optimizer never changes it
+
+    def fit_branch(self, x_fit):
+        """Put the PCA directions of the FIT signals into the branch. Call once, before training."""
+        pca = PCA(n_components=self.branch.out_features, svd_solver="full").fit(x_fit.reshape(len(x_fit), -1))
+        with torch.no_grad():
+            self.branch.weight.copy_(torch.from_numpy(pca.components_).float())
+            self.branch.bias.zero_()
+        return self
+
+    def forward(self, x):                                # torch (B, ...) -> (B, n_features)
+        flat = x.reshape(len(x), -1)
+        return self.kan(flat) + self.branch(flat)
 
 
 class KANDecoder(torch.nn.Module):
