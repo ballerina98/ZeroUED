@@ -1,0 +1,53 @@
+# WiSig DMS (one random window per packet, inside the data symbols), raw I/Q: all 7 methods, mode A, split v2.
+# The same as wisig_sms.yaml except the data (scenario dms, non-equalized, its own file) and mode A only. From the repo root:
+#     python run_experiments.py experiments/wisig_dms_raw.yaml
+# Results: results/<date>_wisig_dms_raw/<mode>_<method>/ (folds, validation, epochs, summary) and summary_all.csv
+name: wisig_dms_raw
+
+# --- Data: the DMS windows (data/wisig_dms_make.py); built from the raw tars on the first run, then just loaded
+dataset: wisig_sms
+scenario: dms                    # dms = the data-symbol windows of the same packets (sms = the first 256 samples)
+equalized: false                 # DMS has only the raw version: no alignment, frequency-offset or channel step
+transmitters: ["5-1", "6-15", "7-11", "7-14", "8-3", "8-8", "10-11", "10-17",
+               "11-7", "12-20", "14-7", "14-10", "15-1", "16-16", "20-12", "20-19"]
+n_per_day: 500                   # windows per transmitter per day
+data_file: data/processed/wisig_16tx_500_dms.npz
+raw_root: data/raw/wisig_raw     # holds wifi_<day>/<k>.tar
+
+# --- Split v2 (data/data_split.py)
+split: v2
+modes: [A]                       # A = the 4 days pooled
+test_day: null                   # mode B only
+n_val_devices: 3                 # only in VAL, as pretend-unknowns (drawn with split_seed)
+n_unknown: 1                     # unknown devices per fold
+n_folds: null                    # null = all (13); 5 = the first 5, for a quick check
+split_seed: 0
+
+# --- Modality
+modality: raw_iq
+norm: max_abs
+
+# --- Detector, and the choices made on VAL
+k_grid: [10, 40, 80, 120, 160, 200, 240, 320, 480]   # K = the one with the best mean VAL ROC-AUC
+k_for_epoch: 160                 # KAN/CNN: the K used to rate each checked epoch on VAL
+threshold_rule: val_q95          # val_q95 = 95th percentile of the known VAL scores; fixed = "threshold" below
+threshold: 0.95                  # used only with threshold_rule: fixed
+seed: 0
+device: cuda                     # KAN/CNN: cuda on a machine with a GPU, cpu otherwise
+
+# --- Methods to run, and each one's own settings (the same values as wisig_sms.yaml)
+methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]
+method_settings:
+  pca:    {feature_learner: pca, ml_approach: none, n_features: 20}
+  kan_ae: {feature_learner: kan, ml_approach: ae, n_features: 20, grid_size: 10, spline_order: 4,
+           decoder_spline_order: 3, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  kan_dc: {feature_learner: kan, ml_approach: dc, n_features: 20, grid_size: 10, spline_order: 4,
+           n_groups: 20, update_every: 20, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  kan_cl: {feature_learner: kan, ml_approach: cl, n_features: 20, grid_size: 10, spline_order: 4,
+           n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn_ae: {feature_learner: cnn, ml_approach: ae, n_features: 20,
+           n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  cnn_dc: {feature_learner: cnn, ml_approach: dc, n_features: 20, n_groups: 20, update_every: 20,
+           n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn_cl: {feature_learner: cnn, ml_approach: cl, n_features: 20,
+           n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
