@@ -1,0 +1,70 @@
+# ORACLE, the first submission's setting without leaks, 2D constellation: all 13 rows of Table IV, mode A.
+# The same as wisig_dms_2d_all.yaml except the data (and the per-run sizes). From the repo root:
+#     python run_experiments.py experiments/oracle_dms_2d_all.yaml
+# Results: results/<date>_oracle_dms_2d_all/<mode>_<method>/ and summary_all.csv
+name: oracle_dms_2d_all
+
+# --- Data: ORACLE as the first submission cut it (62 ft, the 16 radios, both runs, consecutive 256-sample slices from
+#     the start of each recording, raw), matched to the WiSig sets: 1,000 slices per run x 2 runs = 2,000 per radio
+#     (WiSig: 500 per day x 4 days). Built from the raw recordings on the first run (data/oracle_dms.py), then loaded.
+dataset: oracle_dms
+transmitters: ["3123D52", "3123D54", "3123D58", "3123D64", "3123D65", "3123D70", "3123D76", "3123D78",
+               "3123D79", "3123D7B", "3123D7D", "3123D7E", "3123D80", "3123D89", "3123EFE", "3124E4A"]
+distance: 62                     # ft, as the first submission
+n_per_day: 1000                  # slices per radio per RUN (the runs play the role of the days)
+sizes: {A: [666, 84, 84]}        # per run: FIT, VAL, TEST = 1,332 / 168 / 168 per radio, the same as WiSig per device
+data_file: data/processed/oracle_62ft_1000_dms.npz
+raw_root: data/raw/oracle/KRI-16Devices-RawData
+
+# --- Split v2 (data/data_split.py)
+split: v2
+modes: [A]                       # A = both runs pooled
+test_day: null                   # mode B only
+n_val_devices: 3                 # only in VAL, as pretend-unknowns (drawn with split_seed)
+n_unknown: 1                     # unknown devices per fold
+n_folds: 3                       # the first 3 folds (about 5-6 h on gapi); null = all 13 (about 21 h)
+split_seed: 0
+
+# --- Modality: your constellation_2d (each window scaled by its own peak, 60 x 60 over [-1, 1], sums to 1)
+modality: constellation_2d
+bins: 60                         # also the picture side for cnn2d
+
+# --- Detector, and the choices made on VAL (as wisig_sms.yaml)
+k_grid: [10, 40, 80, 120, 160, 200, 240, 320, 480]   # K = the one with the best mean VAL ROC-AUC
+k_for_epoch: 160                 # KAN/CNN: the K used to rate each checked epoch on VAL
+threshold_rule: val_q95          # val_q95 = 95th percentile of the known VAL scores; fixed = "threshold" below
+threshold: 0.95                  # used only with threshold_rule: fixed
+seed: 0
+device: cuda                     # KAN/CNN: cuda on a machine with a GPU, cpu otherwise
+
+# --- Methods: Table IV's 13 rows, in its order. Settings as wisig_sms.yaml, except the AE noise: on pictures one
+#     point is 1/256 = 0.004, so noise_std 0.0004 (= the old 0.1 on raw counts, which were not divided by 256).
+#     aug_std is not used on pictures (CL turns them by 0 / 90 / -90 / 180 degrees, as the old code).
+methods: [kan_dc_pca, kan_ae_pca, kan_cl_pca, cnn2d_dc_pca, cnn2d_ae_pca, cnn2d_cl_pca,
+          kan_dc, kan_ae, kan_cl, cnn2d_dc, cnn2d_ae, cnn2d_cl, pca]
+method_settings:
+  kan_dc_pca:   {feature_learner: kan, ml_approach: dc, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+                 n_groups: 20, update_every: 20, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  kan_ae_pca:   {feature_learner: kan, ml_approach: ae, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+                 decoder_spline_order: 3, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.0004}
+  kan_cl_pca:   {feature_learner: kan, ml_approach: cl, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+                 n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn2d_dc_pca: {feature_learner: cnn2d, ml_approach: dc, pca_branch: true, n_features: 20, n_groups: 20, update_every: 20,
+                 n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn2d_ae_pca: {feature_learner: cnn2d, ml_approach: ae, pca_branch: true, n_features: 20,
+                 n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.0004}
+  cnn2d_cl_pca: {feature_learner: cnn2d, ml_approach: cl, pca_branch: true, n_features: 20,
+                 n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  kan_dc:       {feature_learner: kan, ml_approach: dc, n_features: 20, grid_size: 10, spline_order: 4,
+                 n_groups: 20, update_every: 20, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  kan_ae:       {feature_learner: kan, ml_approach: ae, n_features: 20, grid_size: 10, spline_order: 4,
+                 decoder_spline_order: 3, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.0004}
+  kan_cl:       {feature_learner: kan, ml_approach: cl, n_features: 20, grid_size: 10, spline_order: 4,
+                 n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn2d_dc:     {feature_learner: cnn2d, ml_approach: dc, n_features: 20, n_groups: 20, update_every: 20,
+                 n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn2d_ae:     {feature_learner: cnn2d, ml_approach: ae, n_features: 20,
+                 n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.0004}
+  cnn2d_cl:     {feature_learner: cnn2d, ml_approach: cl, n_features: 20,
+                 n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  pca:          {feature_learner: pca, ml_approach: none, n_features: 20}

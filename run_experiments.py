@@ -20,9 +20,10 @@ from data.load_manysig import load_manysig
 from data.load_singleday import load_singleday
 from data.data_split import make_folds_v2
 from data.wisig_sms_data_load import load_wisig_sms
+from data.oracle_dms import load_oracle_dms
 from detection.kmeans import KMeansDetector
 from evaluation.metrics import evaluate
-from feature_learning.cnn import CNNDecoder, CNNEncoder
+from feature_learning.cnn import CNN2DDecoder, CNN2DEncoder, CNN2DWithPCABranch, CNNDecoder, CNNEncoder
 from feature_learning.kan import KANDecoder, KANEncoder, KANWithPCABranch
 from feature_learning.pca import PCAEncoder
 from ml_approach.ae import AETrainer
@@ -32,7 +33,8 @@ from modality.raw_iq import raw_iq
 from modality.constellation_2d import constellation_2d
 
 METHODS = [("pca", "none"), ("kan", "ae"), ("kan", "dc"), ("kan", "cl"),
-            ("cnn", "ae"), ("cnn", "dc"), ("cnn", "cl")]     # (feature learner, ML approach) pairs so far
+            ("cnn", "ae"), ("cnn", "dc"), ("cnn", "cl"),
+            ("cnn2d", "ae"), ("cnn2d", "dc"), ("cnn2d", "cl")]     # (feature learner, ML approach) pairs so far
 METRICS = ["roc_auc", "f1", "precision", "recall", "accuracy", "ami", "nmi"]
 
 
@@ -46,6 +48,10 @@ def make_encoder(cfg, size):
     if cfg["feature_learner"] == "cnn":
         return CNNEncoder(n_features=cfg["n_features"])
 
+    if cfg["feature_learner"] == "cnn2d":                   # pictures: the old Simple_CNN_2D
+        cnn = CNN2DWithPCABranch if cfg.get("pca_branch") else CNN2DEncoder     # pca_branch: the old "SVD init"
+        return cnn(n_features=cfg["n_features"], side=cfg["bins"])
+
 
 def make_trainer(cfg, encoder, size):
     """The ML approach that trains the encoder. This is the only part that differs between AE, DC and CL."""
@@ -53,6 +59,8 @@ def make_trainer(cfg, encoder, size):
         if cfg["feature_learner"] == "kan":
             decoder = KANDecoder(n_features=cfg["n_features"], out_features=size,
                                  grid_size=cfg["grid_size"], spline_order=cfg["decoder_spline_order"])
+        elif cfg["feature_learner"] == "cnn2d":             # the CNN2DEncoder backwards
+            decoder = CNN2DDecoder(n_features=cfg["n_features"], side=cfg["bins"])
         else:                                               # cnn: the CNNEncoder backwards
             decoder = CNNDecoder(n_features=cfg["n_features"])
         return AETrainer(encoder, decoder, lr=cfg["lr"], batch_size=cfg["batch_size"],
@@ -74,7 +82,9 @@ def load_data(cfg):
         return load_wisig_sms(equalized=cfg["equalized"], transmitters=cfg["transmitters"], days=cfg.get("days"),
                               n=cfg["n_per_day"], path=cfg["data_file"], raw_root=cfg["raw_root"],
                               scenario=cfg.get("scenario", "sms"))
-    
+    if cfg["dataset"] == "oracle_dms":                      # built from the raw recordings first if the .npz isn't there
+        return load_oracle_dms(radios=cfg["transmitters"], distance=cfg["distance"], n=cfg["n_per_day"],
+                               path=cfg["data_file"], raw_root=cfg["raw_root"])
     if cfg["dataset"] == "singleday":
         return load_singleday(equalized=cfg["equalized"], receivers=cfg["receivers"])
     if cfg["dataset"] == "manysig":
@@ -251,7 +261,7 @@ def run(config_path):
         # Folds: once per mode, the same for every method.
         folds = make_folds_v2(meta, mode, test_day=shared.get("test_day"), n_val_devices=shared["n_val_devices"],
                               n_unknown=shared["n_unknown"], n_folds=shared.get("n_folds"),
-                              seed=shared["split_seed"])
+                              seed=shared["split_seed"], sizes=(shared.get("sizes") or {}).get(mode))
         print(f"===== mode {mode}: validation devices {folds[0]['val_devices']}, {len(folds)} folds")
         for name in settings["methods"]:
             out_dir = top / f"{mode}_{name}"

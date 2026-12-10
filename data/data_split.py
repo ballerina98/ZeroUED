@@ -85,13 +85,15 @@ SIZES = {"A": (333, 42, 42), "B": (444, 56, 168)}
 
 def device_order(tx):
     # "5-1" -> (5, 1), so 5-1 comes before 10-11 (plain text order would put 10-11 first)
+    if "-" not in tx:                                   # ORACLE serials ("3123D52"): plain text order
+        return (tx,)
     row, col = tx.split("-")
     return int(row), int(col)
 
 
-def signal_roles(meta, mode, test_day):
+def signal_roles(meta, mode, test_day, sizes=None):
     """The role of every signal (row of meta): 'fit', 'val', 'test' or '' (not used). The same in every fold."""
-    n_fit, n_val, n_test = SIZES[mode]
+    n_fit, n_val, n_test = sizes or SIZES[mode]             # sizes: per recording, from the yaml (else SIZES)
     idx = meta["idx"].to_numpy()
     box_size = meta.groupby(["tx", "rx", "day"])["idx"].transform("size").to_numpy()
     role = np.full(len(meta), "", dtype=object)
@@ -111,7 +113,7 @@ def signal_roles(meta, mode, test_day):
     return role
 
 
-def make_folds_v2(meta, mode, test_day=None, n_val_devices=3, n_unknown=1, n_folds=None, seed=0):
+def make_folds_v2(meta, mode, test_day=None, n_val_devices=3, n_unknown=1, n_folds=None, seed=0, sizes=None):
     """Folds for the WiSig SMS set, from meta only.
 
     mode:          "A" = the 4 days pooled; "B" = fit and val from the other days, test from test_day.
@@ -127,7 +129,7 @@ def make_folds_v2(meta, mode, test_day=None, n_val_devices=3, n_unknown=1, n_fol
         raise ValueError(f"Unknown mode: {mode}")
     if mode == "B" and test_day is None:
         test_day = sorted(meta["day"].unique())[-1]
-    role = signal_roles(meta, mode, test_day)
+    role = signal_roles(meta, mode, test_day, sizes)
 
     # Devices: the validation ones (the same in every fold), then the others in a shuffled order,
     # cut into groups of n_unknown; group f is the unknown of fold f

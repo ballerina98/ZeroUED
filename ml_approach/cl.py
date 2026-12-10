@@ -32,6 +32,13 @@ def augment(x, kind, rng, std=0.05, n_chunks=4, prob=0.5):
     return out
 
 
+QUARTER_TURNS = [0, 1, -1, 2]          # pictures: 0, 90, -90, 180 degrees, as the old 2D views (RandomRotation)
+
+def turn(x, quarter_turns):
+    """A batch of pictures (B, 1, K, K), every picture turned by quarter_turns x 90 degrees (the same for all,
+    as the old code). Turning the I/Q picture by 90 degrees = turning the signal's phase by 90 degrees."""
+    return torch.rot90(x, int(quarter_turns), dims=(-2, -1))
+
 def contrastive_loss(u_p, u_q, temperature):
     """InfoNCE as the old code. Each of the 2B views: its partner vs the other 2B - 2 views. Returns 1 number."""
     p, q = F.normalize(u_p, dim=1), F.normalize(u_q, dim=1)                 # length 1, so p @ q.T = cos
@@ -67,10 +74,14 @@ class CLTrainer:
         total = 0.0
         for start in range(0, len(order), self.batch_size):
             x = torch.from_numpy(x_train[order[start:start + self.batch_size]]).to(self.device)
-            kind_p, kind_q = self.rng.choice(KINDS, size=2)                 # 2 of the 4 kinds (can be the same)
-            x_p = augment(x, kind_p, self.rng, self.aug_std)                 # B views p
-            base_q = x if kind_p == "rotation" else x_p                      # OLD QUIRK: noise/bias/amplifier
-            x_q = augment(base_q, kind_q, self.rng, self.aug_std)            #   changed x in place, so q starts from p
+            if x.dim() == 4:                                                 # pictures (B, 1, K, K): the old 2D views
+                turn_p, turn_q = self.rng.choice(QUARTER_TURNS, size=2)      # 2 of the 4 turns (can be the same)
+                x_p, x_q = turn(x, turn_p), turn(x, turn_q)
+            else:                                                            # signals (B, 2, 256): as before
+                kind_p, kind_q = self.rng.choice(KINDS, size=2)             # 2 of the 4 kinds (can be the same)
+                x_p = augment(x, kind_p, self.rng, self.aug_std)             # B views p
+                base_q = x if kind_p == "rotation" else x_p                  # OLD QUIRK: noise/bias/amplifier
+                x_q = augment(base_q, kind_q, self.rng, self.aug_std)        #   changed x in place, so q starts from p
             u_p = self.head(self.encoder(x_p))                               # (B, 20)
             u_q = self.head(self.encoder(x_q))                               # (B, 20)
             loss = contrastive_loss(u_p, u_q, self.temperature)

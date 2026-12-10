@@ -3,6 +3,7 @@ As the old Simple_CNN_1D (src/architectures/features_extractors/cnn.py). Trained
 
 import torch
 from torch import nn
+from sklearn.decomposition import PCA
 
 
 def block(c_in, c_out):
@@ -73,6 +74,90 @@ class CNNDecoder(nn.Module):
     def forward(self, z):                                     # torch (B, n_features) -> (B, 512)
         x = self.linear(z).reshape(len(z), *self.shape)       # (B, 1280) -> (B, 128, 10)
         return self.blocks(x).flatten(1)                      # (B, 2, 256) -> (B, 512), as KANDecoder
+
+
+# -----------------------------------------------------------------------------
+# 2D CNN, for pictures (the 2D constellation): as the old Simple_CNN_2D
+# -----------------------------------------------------------------------------
+
+def block2d(c_in, c_out):
+    """conv -> ReLU -> BatchNorm -> halve the size (the old Simple_CNN_2D block: ONE conv, not two as in 1D)."""
+    return nn.Sequential(nn.Conv2d(c_in, c_out, kernel_size=3), nn.ReLU(), nn.BatchNorm2d(c_out), nn.MaxPool2d(2))
+
+
+class CNN2DEncoder(nn.Module):
+    """4 blocks (16, 32, 64, 128 channels), then one linear layer to n_features, then / 10 (the old code divided
+    the 2D CNN's features by 10, always, with or without its PCA branch).
+    Per picture: (1, 60, 60) -> (16, 29, 29) -> (32, 13, 13) -> (64, 5, 5) -> (128, 1, 1) -> 128 -> n_features."""
+
+    def __init__(self, n_features, side=60, channels=(16, 32, 64, 128)):
+        super().__init__()
+        layers, c_in = [], 1                                  # 1 input channel: the picture
+        for c in channels:
+            layers.append(block2d(c_in, c))
+            c_in = c
+            side = (side - 2) // 2                            # conv: -2, pool: /2
+        self.blocks = nn.Sequential(*layers)
+        self.linear = nn.Linear(c_in * side * side, n_features)    # 128 x 1 x 1 = 128 -> n_features
+
+    def forward(self, x):                                     # torch (B, 1, 60, 60) -> (B, n_features)
+        return self.linear(self.blocks(x).flatten(1)) / 10    # OLD: features / 10
+
+    @torch.no_grad()
+    def encode(self, x, batch_size=1024):
+        """Same as CNNEncoder.encode: numpy (N, 1, 60, 60) -> numpy (N, n_features), in eval mode."""
+        self.eval()
+        device = next(self.parameters()).device
+        out = [self(torch.from_numpy(x[i:i + batch_size]).to(device)).cpu()
+               for i in range(0, len(x), batch_size)]
+        return torch.cat(out).numpy()
+
+
+class CNN2DDecoder(nn.Module):
+    """The CNN2DEncoder backwards: n_features numbers -> a rebuilt picture, flattened. Used only by AE.
+    Per picture: n_features -> 128 -> (128, 1, 1) -> (64, 5, 5) -> (32, 13, 13) -> (16, 29, 29) -> (1, 60, 60) -> 3600."""
+
+    def __init__(self, n_features, side=60, channels=(16, 32, 64, 128)):
+        super().__init__()
+        sizes = []                                            # the encoder's size before each max-pool
+        for _ in channels:
+            sizes.append(side - 2)                            # 58, 27, 11, 3
+            side = (side - 2) // 2
+        self.shape = (channels[-1], side, side)               # (128, 1, 1): where the encoder's blocks ended
+        self.linear = nn.Linear(n_features, channels[-1] * side * side)    # n_features -> 128
+        outs = (1,) + tuple(channels[:-1])                    # each block's output channels: 1, 16, 32, 64
+        layers = []
+        for i in reversed(range(len(channels))):              # blocks 4, 3, 2, 1
+            layers += [nn.Upsample(size=sizes[i]),            # undo the max-pool: back to the size before it
+                       nn.ConvTranspose2d(channels[i], outs[i], kernel_size=3)]    # undo the conv: +2
+            if i > 0:                                         # the last one stays free (no ReLU, no BatchNorm)
+                layers += [nn.ReLU(), nn.BatchNorm2d(outs[i])]
+        self.blocks = nn.Sequential(*layers)
+
+    def forward(self, z):                                     # torch (B, n_features) -> (B, 3600)
+        x = self.linear(z).reshape(len(z), *self.shape)       # (B, 128) -> (B, 128, 1, 1)
+        return self.blocks(x).flatten(1)                      # (B, 1, 60, 60) -> (B, 3600), as KANDecoder
+
+
+class CNN2DWithPCABranch(CNN2DEncoder):
+    """The old Simple_CNN_2D with svd_init: features = CNN(x) / 10 + PCA(x). The PCA part is a Linear layer holding
+    the PCA directions of the FIT pictures, frozen (never trained), bias 0 (as KANWithPCABranch)."""
+
+    def __init__(self, n_features, side=60, channels=(16, 32, 64, 128)):
+        super().__init__(n_features, side, channels)
+        self.branch = nn.Linear(side * side, n_features)
+        self.branch.requires_grad_(False)                     # frozen: the optimizer never changes it
+
+    def fit_branch(self, x_fit):
+        """Put the PCA directions of the FIT pictures into the branch. Call once, before training."""
+        pca = PCA(n_components=self.branch.out_features, svd_solver="full").fit(x_fit.reshape(len(x_fit), -1))
+        with torch.no_grad():
+            self.branch.weight.copy_(torch.from_numpy(pca.components_).float())
+            self.branch.bias.zero_()
+        return self
+
+    def forward(self, x):                                     # torch (B, 1, 60, 60) -> (B, n_features)
+        return super().forward(x) + self.branch(x.reshape(len(x), -1))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,55 @@
+# ORACLE, the first submission's setting without leaks, raw I/Q: all 7 methods, mode A, split v2.
+# The same as wisig_dms_raw.yaml except the data (and the per-run sizes). From the repo root:
+#     python run_experiments.py experiments/oracle_dms_raw.yaml
+# Results: results/<date>_oracle_dms_raw/<mode>_<method>/ and summary_all.csv
+name: oracle_dms_raw
+
+# --- Data: ORACLE as the first submission cut it (62 ft, the 16 radios, both runs, consecutive 256-sample slices from
+#     the start of each recording, raw), matched to the WiSig sets: 1,000 slices per run x 2 runs = 2,000 per radio
+#     (WiSig: 500 per day x 4 days). Built from the raw recordings on the first run (data/oracle_dms.py), then loaded.
+dataset: oracle_dms
+transmitters: ["3123D52", "3123D54", "3123D58", "3123D64", "3123D65", "3123D70", "3123D76", "3123D78",
+               "3123D79", "3123D7B", "3123D7D", "3123D7E", "3123D80", "3123D89", "3123EFE", "3124E4A"]
+distance: 62                     # ft, as the first submission
+n_per_day: 1000                  # slices per radio per RUN (the runs play the role of the days)
+sizes: {A: [666, 84, 84]}        # per run: FIT, VAL, TEST = 1,332 / 168 / 168 per radio, the same as WiSig per device
+data_file: data/processed/oracle_62ft_1000_dms.npz
+raw_root: data/raw/oracle/KRI-16Devices-RawData
+
+# --- Split v2 (data/data_split.py)
+split: v2
+modes: [A]                       # A = both runs pooled
+test_day: null                   # mode B only
+n_val_devices: 3                 # only in VAL, as pretend-unknowns (drawn with split_seed)
+n_unknown: 1                     # unknown devices per fold
+n_folds: null                    # null = all (13); 5 = the first 5, for a quick check
+split_seed: 0
+
+# --- Modality
+modality: raw_iq
+norm: max_abs
+
+# --- Detector, and the choices made on VAL
+k_grid: [10, 40, 80, 120, 160, 200, 240, 320, 480]   # K = the one with the best mean VAL ROC-AUC
+k_for_epoch: 160                 # KAN/CNN: the K used to rate each checked epoch on VAL
+threshold_rule: val_q95          # val_q95 = 95th percentile of the known VAL scores; fixed = "threshold" below
+threshold: 0.95                  # used only with threshold_rule: fixed
+seed: 0
+device: cuda                     # KAN/CNN: cuda on a machine with a GPU, cpu otherwise
+
+# --- Methods to run, and each one's own settings (the same values as wisig_sms.yaml)
+methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]
+method_settings:
+  pca:    {feature_learner: pca, ml_approach: none, n_features: 20}
+  kan_ae: {feature_learner: kan, ml_approach: ae, n_features: 20, grid_size: 10, spline_order: 4,
+           decoder_spline_order: 3, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  kan_dc: {feature_learner: kan, ml_approach: dc, n_features: 20, grid_size: 10, spline_order: 4,
+           n_groups: 20, update_every: 20, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  kan_cl: {feature_learner: kan, ml_approach: cl, n_features: 20, grid_size: 10, spline_order: 4,
+           n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn_ae: {feature_learner: cnn, ml_approach: ae, n_features: 20,
+           n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  cnn_dc: {feature_learner: cnn, ml_approach: dc, n_features: 20, n_groups: 20, update_every: 20,
+           n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn_cl: {feature_learner: cnn, ml_approach: cl, n_features: 20,
+           n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
