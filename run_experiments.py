@@ -2,12 +2,12 @@
 
 For every mode and every method in the file, split v2: per fold, the feature learner is trained on FIT only; the
 epoch (KAN/CNN), the number of clusters K and the threshold are chosen on VAL; TEST is scored once, at the end.
-TEST never helps choose anything. Results: results/<date>_<name>/<mode>_<method>/, and summary_all.csv for all."""
+TEST never helps choose anything. Results: <results_dir>/<name>/<variant>/<mode>_<method>/ (both set in the yaml)."""
 
 import shutil
 import traceback
 import sys
-from datetime import date
+# from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -20,10 +20,11 @@ from data.load_manysig import load_manysig
 from data.load_singleday import load_singleday
 from data.data_split import make_folds_v2
 from data.wisig_sms_data_load import load_wisig_sms
+from data.oracle_sms import load_oracle_sms
 from data.oracle_dms import load_oracle_dms
 from detection.kmeans import KMeansDetector
 from evaluation.metrics import evaluate
-from feature_learning.cnn import CNN2DDecoder, CNN2DEncoder, CNN2DWithPCABranch, CNNDecoder, CNNEncoder
+from feature_learning.cnn import CNN2DDecoder, CNN2DEncoder, CNN2DWithPCABranch, CNNDecoder, CNNEncoder, CNNWithPCABranch
 from feature_learning.kan import KANDecoder, KANEncoder, KANWithPCABranch
 from feature_learning.pca import PCAEncoder
 from ml_approach.ae import AETrainer
@@ -46,7 +47,8 @@ def make_encoder(cfg, size):
                    grid_size=cfg["grid_size"], spline_order=cfg["spline_order"])
     
     if cfg["feature_learner"] == "cnn":
-        return CNNEncoder(n_features=cfg["n_features"])
+        cnn = CNNWithPCABranch if cfg.get("pca_branch") else CNNEncoder         # pca_branch: the old "SVD init"
+        return cnn(n_features=cfg["n_features"])
 
     if cfg["feature_learner"] == "cnn2d":                   # pictures: the old Simple_CNN_2D
         cnn = CNN2DWithPCABranch if cfg.get("pca_branch") else CNN2DEncoder     # pca_branch: the old "SVD init"
@@ -81,7 +83,10 @@ def load_data(cfg):
     if cfg["dataset"] == "wisig_sms":                       # built from the raw tars first if the .npz isn't there
         return load_wisig_sms(equalized=cfg["equalized"], transmitters=cfg["transmitters"], days=cfg.get("days"),
                               n=cfg["n_per_day"], path=cfg["data_file"], raw_root=cfg["raw_root"],
-                              scenario=cfg.get("scenario", "sms"))
+                              scenario=cfg.get("scenario", "sms"), version=cfg.get("version"))
+    if cfg["dataset"] == "oracle_sms":                      # built from the raw recordings first if the .npz isn't there
+        return load_oracle_sms(radios=cfg["transmitters"], distance=cfg["distance"], n=cfg["n_per_day"],
+                               version=cfg["version"], path=cfg["data_file"], raw_root=cfg["raw_root"])
     if cfg["dataset"] == "oracle_dms":                      # built from the raw recordings first if the .npz isn't there
         return load_oracle_dms(radios=cfg["transmitters"], distance=cfg["distance"], n=cfg["n_per_day"],
                                path=cfg["data_file"], raw_root=cfg["raw_root"])
@@ -92,14 +97,14 @@ def load_data(cfg):
     raise ValueError(f"Unknown dataset: {cfg['dataset']}")
 
 
-def make_input(cfg, signals):
-    """The modality: what the feature learner sees. Per signal, no labels."""
+def make_input(cfg, signals, scale=None):
+    """The modality: what the feature learner sees. No labels.
+    scale=None: every signal by its own peak (the paper's Eq. 10); a number: every signal divided by that one number."""
     if cfg["modality"] == "raw_iq":
-        return raw_iq(signals, norm=cfg["norm"])
+        return raw_iq(signals, norm=cfg["norm"]) if scale is None else raw_iq(signals / scale, norm="none")
     if cfg["modality"] == "constellation_2d":
-        return constellation_2d(signals, bins=cfg["bins"])
+        return constellation_2d(signals, bins=cfg["bins"], scale=scale)
     raise ValueError(f"Unknown modality: {cfg['modality']}")
-
 
 def val_aucs(scores, val_tx, val_devices):
     """ROC-AUC of each validation device's VAL signals against all known VAL signals (one number per device)."""
@@ -164,10 +169,18 @@ def run_method(cfg, x, tx, folds, out_dir):
 
     rows, val_rows, epoch_rows = [], [], []
     for k, fold in enumerate(folds):
-        x_fit, x_val, x_test = x[fold["fit"]], x[fold["val"]], x[fold["test"]]
+
+        if cfg.get("scaling", "per_window") == "fit":            # x = the signals; one number from this fold's FIT
+            # scale = float(np.abs(x[fold["fit"]]).max())          # the largest |I or Q| of the FIT signals
+            scale = float(np.percentile(np.abs(x[fold["fit"]]), 99.9))   # 99.9% of FIT |I or Q| values are below it
+            x_fit, x_val, x_test = (make_input(cfg, x[fold[part]], scale) for part in ("fit", "val", "test"))
+        else:                                                    # x = the inputs, every signal by its own peak
+            scale = None
+            x_fit, x_val, x_test = x[fold["fit"]], x[fold["val"]], x[fold["test"]]
         val_tx, test_tx = tx[fold["val"]], tx[fold["test"]]
-        unknown = "+".join(fold["unknown"])
-        print(f"--- fold {k} (unknown {unknown}): fit {len(x_fit)}, val {len(x_val)}, test {len(x_test)}")
+        unknown, val_devices = "+".join(fold["unknown"]), "+".join(fold["val_devices"])
+        print(f"--- fold {k} (unknown {unknown}, validation {val_devices}): fit {len(x_fit)}, val {len(x_val)}, "
+              f"test {len(x_test)}" + (f", scale {scale:.4g} (from FIT)" if scale is not None else ""))
 
         if method == ("pca", "none"):
             # One exact fit, nothing to choose about epochs.
@@ -201,7 +214,8 @@ def run_method(cfg, x, tx, folds, out_dir):
 
         for choice, (epoch, z_fit, z_val, z_test) in features.items():
             result, curve = choose_on_val_then_test(cfg, z_fit, z_val, z_test, fold, val_tx, test_tx)
-            rows.append({"fold": k, "unknown": unknown, "choice": choice, "epoch": epoch, **result})
+            rows.append({"fold": k, "unknown": unknown, "val_devices": val_devices, "choice": choice, "epoch": epoch,
+                         **result})
             val_rows += [{"fold": k, "unknown": unknown, "choice": choice, "epoch": epoch, **row} for row in curve]
             print(f"{choice}: epoch {epoch}, K {result['K']}, threshold {result['threshold']:.3f}   "
                   + "  ".join(f"{m} {result[m]:.3f}" for m in METRICS))
@@ -241,49 +255,72 @@ def overview_rows(table, mode, name):
     return rows
 
 
-def run(config_path):
+def run(config_path, only=None):
+    """Run one settings file. With a `variants` block, every variant (or only those named in `only`) one after the
+    other: a variant = a few settings on top of the shared ones (data version, distance, modality, methods ...).
+    Results: <results_dir>/<name>/<variant>/<mode>_<method>/, and summary_all.csv in each variant folder."""
     settings = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
     if settings["split"] != "v2":
         raise ValueError(f"This runner does split v2 only, not {settings['split']}")
-    shared = {key: value for key, value in settings.items() if key not in ("modes", "methods", "method_settings")}
+    variants = settings.get("variants") or {"": {}}              # no variants block: the file as it is
+    if only:
+        missing = [v for v in only if v not in variants]
+        if missing:
+            raise ValueError(f"Not in {config_path}: {missing}. Its variants: {list(variants)}")
+        variants = {v: variants[v] for v in only}
 
-    top = Path("results") / f"{date.today():%Y-%m-%d}_{settings['name']}"
+    top = Path(settings["results_dir"]) / settings["name"]       # the yaml's folder, e.g. results/2026-12-12/wisig_sms_all
     top.mkdir(parents=True, exist_ok=True)
     shutil.copy(config_path, top / "config.yaml")             # keep the exact settings next to the results
 
-    # Data and modality: once, the same for every mode and method (the .npz is built first if it isn't there).
-    signals, meta = load_data(shared)
-    x = make_input(shared, signals)
-    tx = meta["tx"].to_numpy()
+    for variant, changes in variants.items():
+        here = {**settings, **changes}                         # this variant's settings on top of the shared ones
+        shared = {key: value for key, value in here.items()
+                  if key not in ("modes", "methods", "method_settings", "variants")}
+        out = top / variant if variant else top
+        out.mkdir(parents=True, exist_ok=True)
+        if variant:
+            print(f"########## variant {variant}: {changes}")
 
-    overview = []
-    for mode in settings["modes"]:
-        # Folds: once per mode, the same for every method.
-        folds = make_folds_v2(meta, mode, test_day=shared.get("test_day"), n_val_devices=shared["n_val_devices"],
-                              n_unknown=shared["n_unknown"], n_folds=shared.get("n_folds"),
-                              seed=shared["split_seed"], sizes=(shared.get("sizes") or {}).get(mode))
-        print(f"===== mode {mode}: validation devices {folds[0]['val_devices']}, {len(folds)} folds")
-        for name in settings["methods"]:
-            out_dir = top / f"{mode}_{name}"
-            if (out_dir / "folds.csv").exists():                 # finished earlier today (the run was restarted)
-                print(f"===== mode {mode}, {name}: already done, skipped")
-                overview += overview_rows(pd.read_csv(out_dir / "folds.csv"), mode, name)
-                continue
-            print(f"===== mode {mode}, {name}")
-            cfg = {**shared, **settings["method_settings"][name], "mode": mode}
-            try:
-                table = run_method(cfg, x, tx, folds, out_dir)
-                overview += overview_rows(table, mode, name)
-            except Exception:                                    # one failing method should not stop the others
-                error = traceback.format_exc()
-                print(error)
-                with open(top / "errors.txt", "a") as f:
-                    f.write(f"===== mode {mode}, {name}\n{error}\n")
+        # Data and modality: once per variant, the same for every mode and method (the .npz is built first if needed).
+        signals, meta = load_data(shared)
+        if shared.get("scaling", "per_window") == "fit":        # scaled per fold, inside run_method (needs the FIT part)
+            x = signals
+        else:                                                    # per window: every signal by its own peak, once
+            x = make_input(shared, signals)
+        tx = meta["tx"].to_numpy()
 
-    overview = pd.DataFrame(overview)
-    overview.to_csv(top / "summary_all.csv", index=False, encoding="utf-8-sig")   # one line per mode, method, epoch choice
-    print(overview.to_string(index=False))
+        overview = []
+        for mode in here["modes"]:
+            # Folds: once per mode, the same for every method.
+            folds = make_folds_v2(meta, mode, test_day=shared.get("test_day"), n_val_devices=shared["n_val_devices"],
+                                  n_unknown=shared["n_unknown"], n_folds=shared.get("n_folds"),
+                                  seed=shared["split_seed"], sizes=(shared.get("sizes") or {}).get(mode),
+                                  val_per_fold=shared.get("val_per_fold", False))
+            same_val = len({tuple(f["val_devices"]) for f in folds}) == 1
+            print(f"===== mode {mode}: {len(folds)} folds, validation devices "
+                  + (f"{folds[0]['val_devices']} (the same in every fold)" if same_val else "drawn per fold"))
+            for name in here["methods"]:
+                out_dir = out / f"{mode}_{name}"
+                if (out_dir / "folds.csv").exists():                 # finished earlier today (the run was restarted)
+                    print(f"===== mode {mode}, {name}: already done, skipped")
+                    overview += overview_rows(pd.read_csv(out_dir / "folds.csv"), mode, name)
+                    continue
+                print(f"===== mode {mode}, {name}")
+                cfg = {**shared, **here["method_settings"][name], "mode": mode}
+                try:
+                    table = run_method(cfg, x, tx, folds, out_dir)
+                    overview += overview_rows(table, mode, name)
+                except Exception:                                    # one failing method should not stop the others
+                    error = traceback.format_exc()
+                    print(error)
+                    with open(out / "errors.txt", "a") as f:
+                        f.write(f"===== mode {mode}, {name}\n{error}\n")
+
+        overview = pd.DataFrame(overview)
+        overview.to_csv(out / "summary_all.csv", index=False, encoding="utf-8-sig")   # one line per mode, method, epoch choice
+        print(overview.to_string(index=False))
 
 
 if __name__ == "__main__":
-    run(sys.argv[1])
+    run(sys.argv[1], sys.argv[2:] or None)                     # optional: variant names, to run only those

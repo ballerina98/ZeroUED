@@ -1,0 +1,13 @@
+# V1 with PCA on the 2D constellation: as manysig_v1_pca, but each signal is a 60x60 picture. The only change: modality.
+name: manysig_v1_pca_constellation_2d
+equalized: true
+receivers: ["1-1"]
+split: v1
+modality: constellation_2d
+bins: 60
+feature_learner: pca
+ml_approach: none
+n_features: 20
+n_clusters: 80
+threshold: 0.95
+seed: 0

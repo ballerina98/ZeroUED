@@ -1,0 +1,14 @@
+# SingleDay V1 with PCA: as manysig_v1_pca, but on SingleDay (28 tx, 1 day, 800 signals per box). The only change: dataset.
+# One fold per tx (28 folds, 1 unknown each), as for ManySig.
+name: singleday_v1_pca
+dataset: singleday
+equalized: true
+receivers: ["1-1"]
+split: v1
+norm: max_abs
+feature_learner: pca
+ml_approach: none
+n_features: 20
+n_clusters: 120
+threshold: 0.95
+seed: 0

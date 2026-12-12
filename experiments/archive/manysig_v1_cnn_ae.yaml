@@ -1,0 +1,22 @@
+# V1 with CNN trained as AE: as manysig_v1_kan_ae, but with the CNN encoder and a CNN decoder.
+# The only change: the feature learner. NOT the old AE_CNN_1D: here the decoder rebuilds from the 20 features only.
+name: manysig_v1_cnn_ae
+equalized: true
+receivers: ["1-1"]
+split: v1
+norm: max_abs
+feature_learner: cnn
+ml_approach: ae
+n_features: 20
+# n_epochs: 100
+n_epochs: 2                # laptop check only
+# eval_every: 10             # score the test set every 10 epochs (only written down, never used in training)
+eval_every: 1              # laptop check only
+batch_size: 50
+lr: 0.001
+noise_std: 0.1
+# device: cuda               # gapi's GPU
+device: cpu                # laptop
+n_clusters: 80
+threshold: 0.95
+seed: 0

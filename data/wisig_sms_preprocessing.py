@@ -409,6 +409,17 @@ def equalize_from(y, off):
     out = resample_matlab(z, 5, 4)[:256]                                   # 4.7
     return np.stack([out.real, out.imag], axis=-1).astype(np.float32)
 
+def aligned_raw(pkt, threshold=0.5):
+    """The EQ path without 4.3-4.6 (no frequency offset, no channel): the same detected start (4.1-4.2) and the same
+    20 -> 25 MS/s resampling (4.7), on the L-STF + L-LTF as received. Returns (256, 2) float32, or None in exactly
+    the cases where equalize_packet returns None, so both keep the same packets."""
+    y = to_20msps_padded(pkt)                                              # 4.1
+    off = packet_detect(y, threshold)                                      # 4.2
+    if off is None or off < 1 or off + 800 > len(y):                       # the same checks as equalize_packet
+        return None
+    out = resample_matlab(y[off - 1:off - 1 + 320], 5, 4)[:256]            # 4.7 on the 320 samples as received
+    return np.stack([out.real, out.imag], axis=-1).astype(np.float32)
+
 
 def fine_start(y, search=400):
     """Usual receiver timing (like wlanSymbolTimingEstimate): find the two long training symbols by

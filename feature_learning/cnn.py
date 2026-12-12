@@ -160,6 +160,27 @@ class CNN2DWithPCABranch(CNN2DEncoder):
         return super().forward(x) + self.branch(x.reshape(len(x), -1))
 
 
+class CNNWithPCABranch(CNNEncoder):
+    """The old Simple_CNN_1D with svd_init: features = CNN(x) + PCA(x), no /10 (as the old 1D code). The PCA part is a
+    Linear layer holding the PCA directions of the FIT signals, frozen (never trained), bias 0 (as KANWithPCABranch)."""
+
+    def __init__(self, n_features, channels=(16, 32, 64, 128), length=256):
+        super().__init__(n_features, channels, length)
+        self.branch = nn.Linear(2 * length, n_features)       # 2 x 256 = 512 numbers per signal -> n_features
+        self.branch.requires_grad_(False)                     # frozen: the optimizer never changes it
+
+    def fit_branch(self, x_fit):
+        """Put the PCA directions of the FIT signals into the branch. Call once, before training."""
+        pca = PCA(n_components=self.branch.out_features, svd_solver="full").fit(x_fit.reshape(len(x_fit), -1))
+        with torch.no_grad():
+            self.branch.weight.copy_(torch.from_numpy(pca.components_).float())
+            self.branch.bias.zero_()
+        return self
+
+    def forward(self, x):                                     # torch (B, 2, 256) -> (B, n_features)
+        return super().forward(x) + self.branch(x.reshape(len(x), -1))
+
+
 if __name__ == "__main__":
     # Quick check on 8 fake signals: shapes and number of learnable numbers.
     import numpy as np

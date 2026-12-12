@@ -4,6 +4,9 @@ For every transmitter and day: steps 1-3 on the whole recording (wisig_sms_prepr
   DMS = from each of the first N kept packets, ONE 256-sample window at a random position from sample OFFSET on,
         inside the data symbols, so the content differs from packet to packet. Raw: no alignment, no
         frequency-offset correction, no equalization.
+  cut="consecutive": instead, back-to-back 256-sample windows from sample OFFSET to the end of each packet, then
+        the next packet (a window never spans two packets), until N windows: the WiSig version of the first
+        submission's consecutive ORACLE slices. The summary counts the packets used.
 A packet shorter than OFFSET + 256 samples is skipped and the next one is used (the summary counts them), so with
 no skips the DMS packets are exactly the SMS NON-EQ packets (the first N kept).
 
@@ -31,7 +34,7 @@ OFFSET = 1200      # first allowed start: past L-STF, L-LTF, L-SIG (500) with ma
 LENGTH = 256       # samples per window, as SMS
 
 
-def make_wisig_dms(root, out, transmitters, days=DAYS, n=500):
+def make_wisig_dms(root, out, transmitters, days=DAYS, n=500, cut="random"):
     """Build the .npz (and its summary .csv) for these transmitters and days. Returns the summary table."""
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -47,21 +50,28 @@ def make_wisig_dms(root, out, transmitters, days=DAYS, n=500):
                 if len(p) < OFFSET + LENGTH:                                      # too short for a data window
                     short += 1
                     continue
-                start = int(rng.integers(OFFSET, len(p) - LENGTH + 1))            # random, inside the data symbols
-                w = p[start:start + LENGTH]
-                windows.append(np.stack([w.real, w.imag], axis=-1).astype(np.float32))
-                used.append(j)
-                starts.append(start)
+                if cut == "consecutive":                                          # back to back, to the packet's end
+                    picks = range(OFFSET, len(p) - LENGTH + 1, LENGTH)
+                else:                                                             # one, random, inside the data symbols
+                    picks = [int(rng.integers(OFFSET, len(p) - LENGTH + 1))]
+                for start in picks:
+                    w = p[start:start + LENGTH]
+                    windows.append(np.stack([w.real, w.imag], axis=-1).astype(np.float32))
+                    used.append(j)
+                    starts.append(start)
+                    if len(windows) == n:
+                        break
                 if len(windows) == n:
                     break
+
             key = f"{tx}|{day}"
             boxes[f"{key}|noneq"] = np.stack(windows)
             boxes[f"{key}|dms_packet"] = np.array(used)
             boxes[f"{key}|dms_start"] = np.array(starts)
-            rows.append(dict(tx=tx, day=day, kept=len(packets), windows=len(windows), short_skipped=short,
-                             same_packets_as_sms=used == list(range(n))))
-            print(f"{tx:6s} {day}: {len(packets)} packets kept, {len(windows)} windows, {short} too short, "
-                  f"{time.time() - t0:.0f} s", flush=True)
+            rows.append(dict(tx=tx, day=day, kept=len(packets), windows=len(windows), packets_used=len(set(used)),
+                             short_skipped=short, same_packets_as_sms=used == list(range(n))))
+            print(f"{tx:6s} {day}: {len(packets)} packets kept, {len(windows)} windows from {len(set(used))} packets, "
+                  f"{short} too short, {time.time() - t0:.0f} s", flush=True)
 
     # every transmitter-day asked for must have been found in its tar; stop here if not, instead of later
     found = {(r["tx"], r["day"]) for r in rows}
@@ -83,5 +93,7 @@ if __name__ == "__main__":
     ap.add_argument("--tx", nargs="+", required=True)
     ap.add_argument("--days", nargs="+", default=DAYS)
     ap.add_argument("--n", type=int, default=500, help="windows per transmitter per day")
+    ap.add_argument("--cut", choices=["random", "consecutive"], default="random",
+                    help="random: one window per packet; consecutive: back-to-back windows, then the next packet")
     args = ap.parse_args()
-    make_wisig_dms(args.root, args.out, args.tx, args.days, args.n)
+    make_wisig_dms(args.root, args.out, args.tx, args.days, args.n, args.cut)

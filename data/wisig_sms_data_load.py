@@ -21,10 +21,11 @@ def device_order(tx):
     return int(row), int(col)
 
 
-def load_wisig_sms(equalized, transmitters=None, days=None, n=None, path=NPZ, raw_root=RAW, scenario="sms"):
+def load_wisig_sms(equalized, transmitters=None, days=None, n=None, path=NPZ, raw_root=RAW, scenario="sms", version=None):
     """Return (signals, meta) for the chosen part of the WiSig SMS file.
 
     equalized (True/False) has no default, so every experiment must state it.
+    version: None = from equalized ("eq" / "noneq"); "araw" = aligned raw (the EQ packets, aligned only).
     transmitters and days: None = all that are in the file.
     n: signals per transmitter per day. Needed to build the file; when given, every box must have exactly n
        (so a file built earlier with other settings is not used by mistake).
@@ -40,10 +41,13 @@ def load_wisig_sms(equalized, transmitters=None, days=None, n=None, path=NPZ, ra
     if not path.exists():                                    # first run on this machine: build it
         if transmitters is None or n is None:
             raise FileNotFoundError(f"{path} isn't there. To build it, give transmitters and n.")
-        make = make_wisig_dms if scenario == "dms" else make_wisig_sms     # which part of the packets to cut
-        make(raw_root, path, transmitters, days or DAYS, n)
+        if scenario == "dms_consecutive":                    # DMS, back-to-back windows from the data symbols
+            make_wisig_dms(raw_root, path, transmitters, days or DAYS, n, cut="consecutive")
+        else:
+            make = make_wisig_dms if scenario == "dms" else make_wisig_sms     # which part of the packets to cut
+            make(raw_root, path, transmitters, days or DAYS, n)
 
-    version = "eq" if equalized else "noneq"
+    version = version or ("eq" if equalized else "noneq")
     with np.load(path) as ds:                                # one array per box and version, e.g. "14-10|2021_03_01|eq"
         boxes = [name.split("|")[:2] for name in ds.files if name.endswith("|noneq")]
         if transmitters is None:                             # all transmitters in the file

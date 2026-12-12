@@ -113,15 +113,19 @@ def signal_roles(meta, mode, test_day, sizes=None):
     return role
 
 
-def make_folds_v2(meta, mode, test_day=None, n_val_devices=3, n_unknown=1, n_folds=None, seed=0, sizes=None):
+def make_folds_v2(meta, mode, test_day=None, n_val_devices=3, n_unknown=1, n_folds=None, seed=0, sizes=None,
+                  val_per_fold=False):
     """Folds for the WiSig SMS set, from meta only.
 
     mode:          "A" = the 4 days pooled; "B" = fit and val from the other days, test from test_day.
     test_day:      mode B only; None = the last day.
     n_val_devices: how many devices are used only in VAL, as pretend-unknowns (drawn at random with seed).
     n_unknown:     unknown devices per fold; each device is unknown in at most one fold.
-    n_folds:       None = all (13 with 16 devices, 3 for validation and 1 unknown per fold);
+    n_folds:       None = all (13 with 16 devices, 3 for validation and 1 unknown per fold; 16 with val_per_fold);
                    a smaller number = the first n_folds of the shuffled order (also drawn with seed).
+    val_per_fold:  False = the same validation devices in every fold (drawn once);
+                   True  = every fold draws its own: first the unknowns (all different), then each fold's
+                           validation devices from the devices that are not its unknown.
     Returns one dict per fold: unknown (list of devices), val_devices (list), and the row numbers of
     fit, val and test (they point into meta and into the signals).
     """
@@ -130,24 +134,35 @@ def make_folds_v2(meta, mode, test_day=None, n_val_devices=3, n_unknown=1, n_fol
     if mode == "B" and test_day is None:
         test_day = sorted(meta["day"].unique())[-1]
     role = signal_roles(meta, mode, test_day, sizes)
-
-    # Devices: the validation ones (the same in every fold), then the others in a shuffled order,
-    # cut into groups of n_unknown; group f is the unknown of fold f
     rng = np.random.default_rng(seed)
     devices = sorted(meta["tx"].unique(), key=device_order)
-    val_devices = sorted(rng.choice(devices, n_val_devices, replace=False).tolist(), key=device_order)
-    others = [tx for tx in devices if tx not in val_devices]
-    order = [others[i] for i in rng.permutation(len(others))]
-    groups = [order[f * n_unknown:(f + 1) * n_unknown] for f in range(len(others) // n_unknown)]
-    if n_folds is not None:
-        groups = groups[:n_folds]
+    if val_per_fold:
+        # Every fold its own split: all devices in a shuffled order, cut into groups of n_unknown (group f is the
+        # unknown of fold f), then each fold's validation devices drawn from the devices that are not its unknown
+        order = [devices[i] for i in rng.permutation(len(devices))]
+        groups = [order[f * n_unknown:(f + 1) * n_unknown] for f in range(len(devices) // n_unknown)]
+        if n_folds is not None:
+            groups = groups[:n_folds]
+        val_sets = [sorted(rng.choice([d for d in devices if d not in g], n_val_devices, replace=False).tolist(),
+                           key=device_order) for g in groups]
+    else:
+        # The validation devices (the same in every fold), then the others in a shuffled order,
+        # cut into groups of n_unknown; group f is the unknown of fold f
+        val_devices = sorted(rng.choice(devices, n_val_devices, replace=False).tolist(), key=device_order)
+        others = [tx for tx in devices if tx not in val_devices]
+        order = [others[i] for i in rng.permutation(len(others))]
+        groups = [order[f * n_unknown:(f + 1) * n_unknown] for f in range(len(others) // n_unknown)]
+        if n_folds is not None:
+            groups = groups[:n_folds]
+        val_sets = [val_devices] * len(groups)
 
     tx = meta["tx"].to_numpy()
     day = meta["day"].to_numpy()
-    is_val_device = np.isin(tx, val_devices)
     folds = []
-    for unknown in groups:
+    for unknown, val_devices in zip(groups, val_sets):
+        is_val_device = np.isin(tx, val_devices)
         is_unknown = np.isin(tx, unknown)
+
         is_known = ~is_val_device & ~is_unknown
         fit = np.flatnonzero(is_known & (role == "fit"))                       # known devices only
         val = np.flatnonzero((is_known | is_val_device) & (role == "val"))     # known + validation devices

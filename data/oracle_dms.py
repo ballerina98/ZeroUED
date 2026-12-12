@@ -60,5 +60,6 @@ def load_oracle_dms(radios, distance, n, path, raw_root):
 
 
 if __name__ == "__main__":
-    make_oracle_dms("data/raw/oracle/KRI-16Devices-RawData", "data/processed/oracle_62ft_1000_dms.npz",
-                    RADIOS, distance=62, n=1000)
+    for d in (2, 32, 62):
+        make_oracle_dms("data/raw/oracle/KRI-16Devices-RawData", f"data/processed/oracle_{d}ft_1000_dms.npz",
+                        RADIOS, distance=d, n=1000)
