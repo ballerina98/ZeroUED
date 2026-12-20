@@ -32,6 +32,8 @@ from ml_approach.cl import CLTrainer
 from ml_approach.dc import DCTrainer
 from modality.raw_iq import raw_iq
 from modality.constellation_2d import constellation_2d
+from modality.spectrum import spectrum
+from modality.spectrogram import spectrogram
 
 METHODS = [("pca", "none"), ("kan", "ae"), ("kan", "dc"), ("kan", "cl"),
             ("cnn", "ae"), ("cnn", "dc"), ("cnn", "cl"),
@@ -89,7 +91,7 @@ def load_data(cfg):
                                version=cfg["version"], path=cfg["data_file"], raw_root=cfg["raw_root"])
     if cfg["dataset"] == "oracle_dms":                      # built from the raw recordings first if the .npz isn't there
         return load_oracle_dms(radios=cfg["transmitters"], distance=cfg["distance"], n=cfg["n_per_day"],
-                               path=cfg["data_file"], raw_root=cfg["raw_root"])
+                               path=cfg["data_file"], raw_root=cfg["raw_root"], version=cfg.get("version", "noneq"))
     if cfg["dataset"] == "singleday":
         return load_singleday(equalized=cfg["equalized"], receivers=cfg["receivers"])
     if cfg["dataset"] == "manysig":
@@ -104,6 +106,10 @@ def make_input(cfg, signals, scale=None):
         return raw_iq(signals, norm=cfg["norm"]) if scale is None else raw_iq(signals / scale, norm="none")
     if cfg["modality"] == "constellation_2d":
         return constellation_2d(signals, bins=cfg["bins"], scale=scale)
+    if cfg["modality"] == "spectrum":                       # each spectrum by its own peak, so a scale changes nothing
+        return spectrum(signals)
+    if cfg["modality"] == "spectrogram":                    # each picture by its own peak, so a scale changes nothing
+        return spectrogram(signals)
     raise ValueError(f"Unknown modality: {cfg['modality']}")
 
 def val_aucs(scores, val_tx, val_devices):

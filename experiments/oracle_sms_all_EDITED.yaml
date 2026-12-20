@@ -1,0 +1,100 @@
+# ORACLE SMS, all of lane 1 in one file: P1 (equalized, as ManySig) and P2 (phase removed), at 2, 32 and 62 ft (each
+# distance on its own, no mixing), each as raw I/Q (13 methods) and as 2D constellation (5 methods); mode A. From the
+# repo root:
+#     python run_experiments.py experiments/oracle_sms_all.yaml                            (all 12 variants)
+#     python run_experiments.py experiments/oracle_sms_all.yaml p1_2ft_raw p2_2ft_raw      (only the variants named)
+# Results: <results_dir>/<name>/<variant>/<mode>_<method>/, and summary_all.csv in each variant folder
+name: oracle_sms_all
+results_dir: results/2026-12-12  # the sweep's folder; a run started or restarted on a later day still writes here
+
+# --- Data (the version, distance and file are set per variant)
+dataset: oracle_sms
+transmitters: ["3123D52", "3123D54", "3123D64", "3123D65", "3123D70", "3123D76", "3123D78", "3123D79",
+               "3123D7B", "3123D7D", "3123D7E", "3123D80", "3123D89", "3123EFE", "3124E4A"]   # 16 minus 3123D58
+n_per_day: 990                   # frames per radio per RUN (the runs play the role of the days)
+sizes: {A: [666, 84, 84]}        # per run: FIT, VAL, TEST -> 1,332 / 168 / 168 per radio, as WiSig per device
+raw_root: data/raw/oracle/KRI-16Devices-RawData
+
+# --- Split v2 (data/data_split.py): 5 folds, each with its own 3 validation devices and 1 unknown
+split: v2
+modes: [A]                       # A = both runs pooled
+test_day: null                   # mode B only; null = the last day
+n_val_devices: 3                 # only in VAL, as pretend-unknowns
+n_unknown: 1                     # unknown devices per fold (all different over the folds)
+n_folds: 5
+val_per_fold: true               # every fold draws its own validation devices (drawn with split_seed)
+split_seed: 0
+
+# --- Scaling (the modality is set per variant)
+scaling: fit                     # one number per fold: the 99.9th percentile of |I or Q| over that fold's FIT windows
+norm: max_abs                    # raw I/Q, used only with scaling: per_window
+bins: 60                         # 2D only: 60 x 60 over [-1, 1], also the picture side for cnn2d
+
+# --- Detector, and the choices made on VAL
+k_grid: [10, 40, 80, 120, 160, 200, 240, 320, 480]   # K = the one with the best mean VAL ROC-AUC
+k_for_epoch: 160                 # KAN/CNN: the K used to rate each checked epoch on VAL
+threshold_rule: val_q95          # val_q95 = 95th percentile of the known VAL scores; fixed = "threshold" below
+threshold: 0.95                  # used only with threshold_rule: fixed
+seed: 0
+device: cuda                     # KAN/CNN: cuda on a machine with a GPU, cpu otherwise
+
+# --- Variants: each = these settings on top of everything above. P1 = eq (equalized); P2 = l2 (the same frames, phase
+#     removed: channel and frequency offset kept)
+variants:
+  p1_2ft_raw:    {version: eq, distance: 2, data_file: data/processed/oracle_sms_2ft_990.npz, modality: raw_iq, methods: &raw [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl, kan_ae_pca, kan_dc_pca, kan_cl_pca, cnn_ae_pca, cnn_dc_pca, cnn_cl_pca]}
+  p1_32ft_raw:   {version: eq, distance: 32, data_file: data/processed/oracle_sms_32ft_990.npz, modality: raw_iq, methods: *raw}
+  p1_62ft_raw:   {version: eq, distance: 62, data_file: data/processed/oracle_sms_62ft_990.npz, modality: raw_iq, methods: *raw}
+  p2_2ft_raw:    {version: l2, distance: 2, data_file: data/processed/oracle_sms_2ft_990.npz, modality: raw_iq, methods: *raw}
+  p2_32ft_raw:   {version: l2, distance: 32, data_file: data/processed/oracle_sms_32ft_990.npz, modality: raw_iq, methods: *raw}
+  p2_62ft_raw:   {version: l2, distance: 62, data_file: data/processed/oracle_sms_62ft_990.npz, modality: raw_iq, methods: *raw}
+  p1_2ft_2d:     {version: eq, distance: 2, data_file: data/processed/oracle_sms_2ft_990.npz, modality: constellation_2d, methods: &pictures [pca, kan_ae_2d, kan_dc, kan_cl, cnn2d_ae, cnn2d_dc, cnn2d_cl, kan_ae_pca_2d, kan_dc_pca, kan_cl_pca, cnn2d_ae_pca, cnn2d_dc_pca, cnn2d_cl_pca]}
+  p1_32ft_2d:    {version: eq, distance: 32, data_file: data/processed/oracle_sms_32ft_990.npz, modality: constellation_2d, methods: *pictures}
+  p1_62ft_2d:    {version: eq, distance: 62, data_file: data/processed/oracle_sms_62ft_990.npz, modality: constellation_2d, methods: *pictures}
+  p2_2ft_2d:     {version: l2, distance: 2, data_file: data/processed/oracle_sms_2ft_990.npz, modality: constellation_2d, methods: *pictures}
+  p2_32ft_2d:    {version: l2, distance: 32, data_file: data/processed/oracle_sms_32ft_990.npz, modality: constellation_2d, methods: *pictures}
+  p2_62ft_2d:    {version: l2, distance: 62, data_file: data/processed/oracle_sms_62ft_990.npz, modality: constellation_2d, methods: *pictures}
+
+# --- Each method's settings. Raw I/Q: the 13 (the 7, and the 6 KAN / CNN ones with the frozen PCA branch, the old
+#     "SVD init"). 2D: PCA and the 4 AE ones; on pictures one point is 1/256 = 0.004, so their AE noise is 0.0004.
+method_settings:
+  pca:           {feature_learner: pca, ml_approach: none, n_features: 20}
+  kan_ae:        {feature_learner: kan, ml_approach: ae, n_features: 20, grid_size: 10, spline_order: 4,
+                  decoder_spline_order: 3, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  kan_dc:        {feature_learner: kan, ml_approach: dc, n_features: 20, grid_size: 10, spline_order: 4,
+                  n_groups: 20, update_every: 20, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  kan_cl:        {feature_learner: kan, ml_approach: cl, n_features: 20, grid_size: 10, spline_order: 4,
+                  n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn_ae:        {feature_learner: cnn, ml_approach: ae, n_features: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  cnn_dc:        {feature_learner: cnn, ml_approach: dc, n_features: 20, n_groups: 20, update_every: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn_cl:        {feature_learner: cnn, ml_approach: cl, n_features: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  kan_ae_pca:    {feature_learner: kan, ml_approach: ae, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+                  decoder_spline_order: 3, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  kan_dc_pca:    {feature_learner: kan, ml_approach: dc, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+                  n_groups: 20, update_every: 20, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  kan_cl_pca:    {feature_learner: kan, ml_approach: cl, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+                  n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn_ae_pca:    {feature_learner: cnn, ml_approach: ae, pca_branch: true, n_features: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  cnn_dc_pca:    {feature_learner: cnn, ml_approach: dc, pca_branch: true, n_features: 20, n_groups: 20, update_every: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn_cl_pca:    {feature_learner: cnn, ml_approach: cl, pca_branch: true, n_features: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  kan_ae_2d:     {feature_learner: kan, ml_approach: ae, n_features: 20, grid_size: 10, spline_order: 4,
+                  decoder_spline_order: 3, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.0004}
+  kan_ae_pca_2d: {feature_learner: kan, ml_approach: ae, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+                  decoder_spline_order: 3, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.0004}
+  cnn2d_ae:      {feature_learner: cnn2d, ml_approach: ae, n_features: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.0004}
+  cnn2d_ae_pca:  {feature_learner: cnn2d, ml_approach: ae, pca_branch: true, n_features: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.0004}
+  cnn2d_dc:      {feature_learner: cnn2d, ml_approach: dc, n_features: 20, n_groups: 20, update_every: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn2d_cl:      {feature_learner: cnn2d, ml_approach: cl, n_features: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn2d_dc_pca:  {feature_learner: cnn2d, ml_approach: dc, pca_branch: true, n_features: 20, n_groups: 20, update_every: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn2d_cl_pca:  {feature_learner: cnn2d, ml_approach: cl, pca_branch: true, n_features: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}

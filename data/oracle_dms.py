@@ -37,7 +37,7 @@ def make_oracle_dms(root, out, radios, distance, n):
     np.savez(out, **boxes)
 
 
-def load_oracle_dms(radios, distance, n, path, raw_root):
+def load_oracle_dms(radios, distance, n, path, raw_root, version="noneq"):
     """Return (signals, meta), built first from the raw recordings if the .npz isn't there.
     signals: float32 (N, 256, 2), not normalized.   meta: tx (radio), rx, day (= run), idx (slice number)."""
     path = Path(path)
@@ -48,7 +48,7 @@ def load_oracle_dms(radios, distance, n, path, raw_root):
     with np.load(path) as ds:
         for radio in radios:
             for run in RUNS:
-                block = ds[f"{radio}|{run}|noneq"]           # one box: (n, 256, 2)
+                block = ds[f"{radio}|{run}|{version}"]       # one box: (n, 256, 2)
                 if len(block) != n:                          # built with other settings
                     raise ValueError(f"{radio}|{run} has {len(block)} slices, not {n}. Delete {path} to rebuild it.")
                 blocks.append(block)

@@ -1,0 +1,18 @@
+"""Spectrogram modality: the spectrum of short pieces of the window, one piece after another. Never sees labels."""
+### WHY - like the spectrum, but it keeps a rough time course inside the window (which piece holds what)
+
+import numpy as np
+
+def spectrogram(signals, piece=40, step=8):
+    # Turn loaded signals into time-frequency pictures
+    # signals: float32 array (N, 256, 2) from a loader (I and Q last)
+    # piece: samples per piece (40 = two repeats of the 20-sample short preamble at 25 MS/s); step: samples between starts
+    # returns: float32 array (N, 1, piece, n_pieces) = (N, 1, 40, 28): frequency down the rows, pieces across
+    #          each picture divided by its own largest value, so the loudness is gone
+    x = signals[:, :, 0] + 1j * signals[:, :, 1]                  # (N, 256) complex: I + jQ
+    starts = range(0, x.shape[1] - piece + 1, step)              # 0, 8, ..., 216 -> 28 pieces
+    pieces = np.stack([x[:, s:s + piece] for s in starts], axis=2)           # (N, 40, 28)
+    s = np.abs(np.fft.fftshift(np.fft.fft(pieces, axis=1), axes=1))           # FFT of each piece, no taper
+    peak = s.max(axis=(1, 2), keepdims=True)                      # one number per signal
+    assert (peak > 0).all()                                       # an all-zero signal would divide by 0
+    return (s / peak)[:, None].astype(np.float32)                 # (N, 1, 40, 28)
