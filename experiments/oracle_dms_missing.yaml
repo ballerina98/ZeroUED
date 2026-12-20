@@ -1,0 +1,59 @@
+# ORACLE DMS, only what is missing (20 Dec plan): channel kept (the slices as recorded), raw I/Q, the 6 KAN and CNN
+# methods with the frozen PCA branch, at 2, 32 and 62 ft; mode A. 6 x 3 = 18 runs. From the repo root:
+#     python run_experiments.py experiments/oracle_dms_missing.yaml
+# Results: <results_dir>/<name>/<variant>/<mode>_<method>/, and summary_all.csv in each variant folder
+name: oracle_dms_missing
+results_dir: results/2026-12-20
+
+# --- Data: built from the raw recordings (data/oracle_dms.py; the distance and file are set per variant)
+dataset: oracle_dms
+transmitters: ["3123D52", "3123D54", "3123D64", "3123D65", "3123D70", "3123D76", "3123D78", "3123D79",
+               "3123D7B", "3123D7D", "3123D7E", "3123D80", "3123D89", "3123EFE", "3124E4A"]   # as ORACLE SMS
+n_per_day: 1000                  # slices per radio per RUN (the runs play the role of the days)
+sizes: {A: [666, 84, 84]}        # per run: FIT, VAL, TEST -> 1,332 / 168 / 168 per radio, as WiSig per device
+raw_root: data/raw/oracle/KRI-16Devices-RawData
+
+# --- Split v2 (data/data_split.py): 5 folds, each with its own 3 validation devices and 1 unknown (the same folds
+#     as the SMS file of this dataset: the same devices, the same seed)
+split: v2
+modes: [A]                       # A = both runs pooled
+test_day: null                   # mode B only
+n_val_devices: 3                 # only in VAL, as pretend-unknowns
+n_unknown: 1                     # unknown devices per fold (all different over the folds)
+n_folds: 5
+val_per_fold: true               # every fold draws its own validation devices (drawn with split_seed)
+split_seed: 0
+
+# --- Scaling (the modality is set per variant)
+scaling: fit                     # one number per fold: the 99.9th percentile of |I or Q| over that fold's FIT windows
+norm: max_abs                    # raw I/Q, used only with scaling: per_window
+bins: 60                         # 2D only: 60 x 60 over [-1, 1], also the picture side for cnn2d
+
+# --- Detector, and the choices made on VAL
+k_grid: [10, 40, 80, 120, 160, 200, 240, 320, 480]   # K = the one with the best mean VAL ROC-AUC
+k_for_epoch: 160                 # KAN/CNN: the K used to rate each checked epoch on VAL
+threshold_rule: val_q95          # val_q95 = 95th percentile of the known VAL scores; fixed = "threshold" below
+threshold: 0.95                  # used only with threshold_rule: fixed
+seed: 0
+device: cuda                     # KAN/CNN: cuda on a machine with a GPU, cpu otherwise
+
+# --- Variants: only the missing methods (everything else as in experiments/oracle_dms_all_EDITED.yaml)
+variants:
+  raw_2ft:    {version: noneq, distance: 2, data_file: data/processed/oracle_2ft_1000_dms.npz, modality: raw_iq, methods: [kan_ae_pca, kan_dc_pca, kan_cl_pca, cnn_ae_pca, cnn_dc_pca, cnn_cl_pca]}
+  raw_32ft:   {version: noneq, distance: 32, data_file: data/processed/oracle_32ft_1000_dms.npz, modality: raw_iq, methods: [kan_ae_pca, kan_dc_pca, kan_cl_pca, cnn_ae_pca, cnn_dc_pca, cnn_cl_pca]}
+  raw_62ft:   {version: noneq, distance: 62, data_file: data/processed/oracle_62ft_1000_dms.npz, modality: raw_iq, methods: [kan_ae_pca, kan_dc_pca, kan_cl_pca, cnn_ae_pca, cnn_dc_pca, cnn_cl_pca]}
+
+# --- Each method's settings, copied unchanged from experiments/oracle_dms_all_EDITED.yaml
+method_settings:
+  kan_ae_pca:    {feature_learner: kan, ml_approach: ae, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+                  decoder_spline_order: 3, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  kan_dc_pca:    {feature_learner: kan, ml_approach: dc, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+                  n_groups: 20, update_every: 20, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  kan_cl_pca:    {feature_learner: kan, ml_approach: cl, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+                  n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn_ae_pca:    {feature_learner: cnn, ml_approach: ae, pca_branch: true, n_features: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  cnn_dc_pca:    {feature_learner: cnn, ml_approach: dc, pca_branch: true, n_features: 20, n_groups: 20, update_every: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn_cl_pca:    {feature_learner: cnn, ml_approach: cl, pca_branch: true, n_features: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}

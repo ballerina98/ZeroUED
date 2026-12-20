@@ -1,0 +1,65 @@
+# ORACLE SMS, only what is missing (20 Dec plan): 2D picture, the 8 DC and CL methods (KAN and 2D CNN, with and without
+# the frozen PCA branch), channel removed (P1 = eq) and kept (P2 = l2), at 2, 32 and 62 ft; mode A. 8 x 2 x 3 = 48 runs.
+#     python run_experiments.py experiments/oracle_sms_missing.yaml
+# Results: <results_dir>/<name>/<variant>/<mode>_<method>/, and summary_all.csv in each variant folder
+name: oracle_sms_missing
+results_dir: results/2026-12-20
+
+# --- Data (the version, distance and file are set per variant)
+dataset: oracle_sms
+transmitters: ["3123D52", "3123D54", "3123D64", "3123D65", "3123D70", "3123D76", "3123D78", "3123D79",
+               "3123D7B", "3123D7D", "3123D7E", "3123D80", "3123D89", "3123EFE", "3124E4A"]   # 16 minus 3123D58
+n_per_day: 990                   # frames per radio per RUN (the runs play the role of the days)
+sizes: {A: [666, 84, 84]}        # per run: FIT, VAL, TEST -> 1,332 / 168 / 168 per radio, as WiSig per device
+raw_root: data/raw/oracle/KRI-16Devices-RawData
+
+# --- Split v2 (data/data_split.py): 5 folds, each with its own 3 validation devices and 1 unknown
+split: v2
+modes: [A]                       # A = both runs pooled
+test_day: null                   # mode B only; null = the last day
+n_val_devices: 3                 # only in VAL, as pretend-unknowns
+n_unknown: 1                     # unknown devices per fold (all different over the folds)
+n_folds: 5
+val_per_fold: true               # every fold draws its own validation devices (drawn with split_seed)
+split_seed: 0
+
+# --- Scaling (the modality is set per variant)
+scaling: fit                     # one number per fold: the 99.9th percentile of |I or Q| over that fold's FIT windows
+norm: max_abs                    # raw I/Q, used only with scaling: per_window
+bins: 60                         # 2D only: 60 x 60 over [-1, 1], also the picture side for cnn2d
+
+# --- Detector, and the choices made on VAL
+k_grid: [10, 40, 80, 120, 160, 200, 240, 320, 480]   # K = the one with the best mean VAL ROC-AUC
+k_for_epoch: 160                 # KAN/CNN: the K used to rate each checked epoch on VAL
+threshold_rule: val_q95          # val_q95 = 95th percentile of the known VAL scores; fixed = "threshold" below
+threshold: 0.95                  # used only with threshold_rule: fixed
+seed: 0
+device: cuda                     # KAN/CNN: cuda on a machine with a GPU, cpu otherwise
+
+# --- Variants: only the missing methods (everything else as in experiments/oracle_sms_all_EDITED.yaml)
+variants:
+  p1_2ft_2d:    {version: eq, distance: 2, data_file: data/processed/oracle_sms_2ft_990.npz, modality: constellation_2d, methods: [kan_dc, kan_cl, kan_dc_pca, kan_cl_pca, cnn2d_dc, cnn2d_cl, cnn2d_dc_pca, cnn2d_cl_pca]}
+  p1_32ft_2d:   {version: eq, distance: 32, data_file: data/processed/oracle_sms_32ft_990.npz, modality: constellation_2d, methods: [kan_dc, kan_cl, kan_dc_pca, kan_cl_pca, cnn2d_dc, cnn2d_cl, cnn2d_dc_pca, cnn2d_cl_pca]}
+  p1_62ft_2d:   {version: eq, distance: 62, data_file: data/processed/oracle_sms_62ft_990.npz, modality: constellation_2d, methods: [kan_dc, kan_cl, kan_dc_pca, kan_cl_pca, cnn2d_dc, cnn2d_cl, cnn2d_dc_pca, cnn2d_cl_pca]}
+  p2_2ft_2d:    {version: l2, distance: 2, data_file: data/processed/oracle_sms_2ft_990.npz, modality: constellation_2d, methods: [kan_dc, kan_cl, kan_dc_pca, kan_cl_pca, cnn2d_dc, cnn2d_cl, cnn2d_dc_pca, cnn2d_cl_pca]}
+  p2_32ft_2d:   {version: l2, distance: 32, data_file: data/processed/oracle_sms_32ft_990.npz, modality: constellation_2d, methods: [kan_dc, kan_cl, kan_dc_pca, kan_cl_pca, cnn2d_dc, cnn2d_cl, cnn2d_dc_pca, cnn2d_cl_pca]}
+  p2_62ft_2d:   {version: l2, distance: 62, data_file: data/processed/oracle_sms_62ft_990.npz, modality: constellation_2d, methods: [kan_dc, kan_cl, kan_dc_pca, kan_cl_pca, cnn2d_dc, cnn2d_cl, cnn2d_dc_pca, cnn2d_cl_pca]}
+
+# --- Each method's settings, copied unchanged from experiments/oracle_sms_all_EDITED.yaml
+method_settings:
+  kan_dc:        {feature_learner: kan, ml_approach: dc, n_features: 20, grid_size: 10, spline_order: 4,
+                  n_groups: 20, update_every: 20, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  kan_cl:        {feature_learner: kan, ml_approach: cl, n_features: 20, grid_size: 10, spline_order: 4,
+                  n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  kan_dc_pca:    {feature_learner: kan, ml_approach: dc, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+                  n_groups: 20, update_every: 20, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  kan_cl_pca:    {feature_learner: kan, ml_approach: cl, pca_branch: true, n_features: 20, grid_size: 10, spline_order: 4,
+                  n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn2d_dc:      {feature_learner: cnn2d, ml_approach: dc, n_features: 20, n_groups: 20, update_every: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn2d_cl:      {feature_learner: cnn2d, ml_approach: cl, n_features: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn2d_dc_pca:  {feature_learner: cnn2d, ml_approach: dc, pca_branch: true, n_features: 20, n_groups: 20, update_every: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn2d_cl_pca:  {feature_learner: cnn2d, ml_approach: cl, pca_branch: true, n_features: 20,
+                  n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
