@@ -32,41 +32,48 @@ from ml_approach.cl import CLTrainer
 from ml_approach.dc import DCTrainer
 from modality.raw_iq import raw_iq
 from modality.constellation_2d import constellation_2d
-from modality.spectrum import spectrum
-from modality.spectrogram import spectrogram
+from modality.spectrum import spectrum, spectrum_torch
+from modality.spectrogram import spectrogram, spectrogram_torch
 
 METHODS = [("pca", "none"), ("kan", "ae"), ("kan", "dc"), ("kan", "cl"),
             ("cnn", "ae"), ("cnn", "dc"), ("cnn", "cl"),
             ("cnn2d", "ae"), ("cnn2d", "dc"), ("cnn2d", "cl")]     # (feature learner, ML approach) pairs so far
 METRICS = ["roc_auc", "f1", "precision", "recall", "accuracy", "ami", "nmi"]
+FFT_INPUTS = {"spectrum": spectrum_torch, "spectrogram": spectrogram_torch}      # the inputs made with an FFT
 
 
-def make_encoder(cfg, size):
-    """The feature learner that gets trained. This is the only part that differs between KAN and CNN."""
+def make_encoder(cfg, shape):
+    """The feature learner that gets trained. This is the only part that differs between KAN and CNN.
+    shape = one input: raw I/Q (2, 256), 2D picture (1, 60, 60), FFT (1, 256), spectrogram (1, 40, 28)."""
     if cfg["feature_learner"] == "kan":
         kan = KANWithPCABranch if cfg.get("pca_branch") else KANEncoder     # pca_branch: the old "SVD init"
-        return kan(in_features=size, n_features=cfg["n_features"],
+        return kan(in_features=int(np.prod(shape)), n_features=cfg["n_features"],
                    grid_size=cfg["grid_size"], spline_order=cfg["spline_order"])
-    
+
     if cfg["feature_learner"] == "cnn":
-        cnn = CNNWithPCABranch if cfg.get("pca_branch") else CNNEncoder         # pca_branch: the old "SVD init"
-        return cnn(n_features=cfg["n_features"])
+        if cfg.get("pca_branch"):                           # the old "SVD init", raw I/Q only
+            return CNNWithPCABranch(n_features=cfg["n_features"])
+        return CNNEncoder(n_features=cfg["n_features"], c_in=shape[0])
 
     if cfg["feature_learner"] == "cnn2d":                   # pictures: the old Simple_CNN_2D
-        cnn = CNN2DWithPCABranch if cfg.get("pca_branch") else CNN2DEncoder     # pca_branch: the old "SVD init"
-        return cnn(n_features=cfg["n_features"], side=cfg["bins"])
+        if cfg.get("pca_branch"):                           # the old "SVD init", 2D picture only
+            return CNN2DWithPCABranch(n_features=cfg["n_features"], side=cfg["bins"])
+        return CNN2DEncoder(n_features=cfg["n_features"], side=shape[1], width=shape[2],
+                            channels=cfg.get("channels", (16, 32, 64, 128)))
 
 
-def make_trainer(cfg, encoder, size):
-    """The ML approach that trains the encoder. This is the only part that differs between AE, DC and CL."""
+def make_trainer(cfg, encoder, shape, to_input=None):
+    """The ML approach that trains the encoder. This is the only part that differs between AE, DC and CL.
+    to_input: CL on the FFT or spectrogram only, turns a changed I/Q window into the input."""
     if cfg["ml_approach"] == "ae":
         if cfg["feature_learner"] == "kan":
-            decoder = KANDecoder(n_features=cfg["n_features"], out_features=size,
+            decoder = KANDecoder(n_features=cfg["n_features"], out_features=int(np.prod(shape)),
                                  grid_size=cfg["grid_size"], spline_order=cfg["decoder_spline_order"])
         elif cfg["feature_learner"] == "cnn2d":             # the CNN2DEncoder backwards
-            decoder = CNN2DDecoder(n_features=cfg["n_features"], side=cfg["bins"])
+            decoder = CNN2DDecoder(n_features=cfg["n_features"], side=shape[1], width=shape[2],
+                                   channels=cfg.get("channels", (16, 32, 64, 128)))
         else:                                               # cnn: the CNNEncoder backwards
-            decoder = CNNDecoder(n_features=cfg["n_features"])
+            decoder = CNNDecoder(n_features=cfg["n_features"], c_out=shape[0])
         return AETrainer(encoder, decoder, lr=cfg["lr"], batch_size=cfg["batch_size"],
                          noise_std=cfg["noise_std"], seed=cfg["seed"], device=cfg["device"])
     if cfg["ml_approach"] == "dc":
@@ -77,8 +84,7 @@ def make_trainer(cfg, encoder, size):
     if cfg["ml_approach"] == "cl":
         return CLTrainer(encoder, n_features=cfg["n_features"], lr=cfg["lr"], batch_size=cfg["batch_size"],
                          temperature=cfg["temperature"], aug_std=cfg["aug_std"], seed=cfg["seed"],
-                         device=cfg["device"])
-
+                         device=cfg["device"], to_input=to_input)
 
 def load_data(cfg):
     """(signals, meta) of the dataset named in the yaml."""
@@ -106,10 +112,10 @@ def make_input(cfg, signals, scale=None):
         return raw_iq(signals, norm=cfg["norm"]) if scale is None else raw_iq(signals / scale, norm="none")
     if cfg["modality"] == "constellation_2d":
         return constellation_2d(signals, bins=cfg["bins"], scale=scale)
-    if cfg["modality"] == "spectrum":                       # each spectrum by its own peak, so a scale changes nothing
-        return spectrum(signals)
-    if cfg["modality"] == "spectrogram":                    # each picture by its own peak, so a scale changes nothing
-        return spectrogram(signals)
+    if cfg["modality"] == "spectrum":                       # here the scale is for the FFT values, not for I and Q
+        return spectrum(signals, scale=scale)
+    if cfg["modality"] == "spectrogram":
+        return spectrogram(signals, scale=scale)
     raise ValueError(f"Unknown modality: {cfg['modality']}")
 
 def val_aucs(scores, val_tx, val_devices):
@@ -179,6 +185,9 @@ def run_method(cfg, x, tx, folds, out_dir):
         if cfg.get("scaling", "per_window") == "fit":            # x = the signals; one number from this fold's FIT
             # scale = float(np.abs(x[fold["fit"]]).max())          # the largest |I or Q| of the FIT signals
             scale = float(np.percentile(np.abs(x[fold["fit"]]), 99.9))   # 99.9% of FIT |I or Q| values are below it
+            iq_scale = scale                                     # CL on the FFT and spectrogram needs this one too
+            if cfg["modality"] in FFT_INPUTS:                    # the same rule, but over the FFT values of FIT
+                scale = float(np.percentile(make_input(cfg, x[fold["fit"]], scale=1.0), 99.9))            
             x_fit, x_val, x_test = (make_input(cfg, x[fold[part]], scale) for part in ("fit", "val", "test"))
         else:                                                    # x = the inputs, every signal by its own peak
             scale = None
@@ -198,14 +207,22 @@ def run_method(cfg, x, tx, folds, out_dir):
             # and the epoch is rated on VAL (K-means with k_for_epoch clusters, mean ROC-AUC of the validation
             # devices). TEST is not looked at here.
             torch.manual_seed(cfg["seed"])                    # same starting weights every run
-            size = x_fit[0].size                              # 2 x 256 = 512 numbers per signal
-            encoder = make_encoder(cfg, size)
+            shape = x_fit[0].shape                            # one input, e.g. raw I/Q (2, 256)
+            encoder = make_encoder(cfg, shape)
             if cfg.get("pca_branch"):
                 encoder.fit_branch(x_fit)                     # PCA of the FIT signals, once, before training
-            trainer = make_trainer(cfg, encoder, size)
+            x_train, to_input = x_fit, None
+            if cfg["ml_approach"] == "cl" and cfg["modality"] in FFT_INPUTS:
+                # CL changes the I/Q windows exactly as for raw I/Q; then every view becomes an FFT or spectrogram
+                if scale is None:
+                    raise ValueError("CL on the FFT or spectrogram needs scaling: fit")
+                x_train = raw_iq(x[fold["fit"]] / iq_scale, norm="none")
+                to_input = lambda views: FFT_INPUTS[cfg["modality"]](views, scale / iq_scale)
+            trainer = make_trainer(cfg, encoder, shape, to_input)
             kept = {}
             for epoch in range(1, cfg["n_epochs"] + 1):
-                loss = trainer.train_epoch(x_fit)
+                # loss = trainer.train_epoch(x_fit)
+                loss = trainer.train_epoch(x_train)                
                 if epoch % cfg["eval_every"] == 0 or epoch == cfg["n_epochs"]:
                     z = (encoder.encode(x_fit), encoder.encode(x_val), encoder.encode(x_test))
                     detector = KMeansDetector(n_clusters=cfg["k_for_epoch"], seed=cfg["seed"]).fit(z[0])

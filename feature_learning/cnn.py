@@ -19,9 +19,9 @@ class CNNEncoder(nn.Module):
     """4 blocks (16, 32, 64, 128 channels), then one linear layer to n_features.
     Per signal: (2, 256) -> (16, 125) -> (32, 59) -> (64, 26) -> (128, 10) -> 1280 -> n_features."""
 
-    def __init__(self, n_features, channels=(16, 32, 64, 128), length=256):
+    def __init__(self, n_features, channels=(16, 32, 64, 128), length=256, c_in=2):
         super().__init__()
-        layers, c_in = [], 2                                  # 2 input channels: I and Q
+        layers = []                                           # c_in input channels: 2 = I and Q, 1 = the FFT
         for c in channels:
             layers.append(block(c_in, c))
             c_in = c
@@ -59,7 +59,7 @@ class CNNDecoder(nn.Module):
     It sees ONLY the n_features numbers (the old AE_CNN_1D rebuilt from its 1792-number conv map instead).
     Per signal: n_features -> 1280 -> (128, 10) -> (64, 26) -> (32, 59) -> (16, 125) -> (2, 256) -> 512."""
 
-    def __init__(self, n_features, channels=(16, 32, 64, 128), length=256):
+    def __init__(self, n_features, channels=(16, 32, 64, 128), length=256, c_out=2):
         super().__init__()
         sizes = []                                            # the encoder's length before each max-pool
         for _ in channels:
@@ -67,7 +67,7 @@ class CNNDecoder(nn.Module):
             length = (length - 2) // 2 - 2                    # the same arithmetic as in CNNEncoder
         self.shape = (channels[-1], length)                   # (128, 10): where the encoder's blocks ended
         self.linear = nn.Linear(n_features, channels[-1] * length)    # n_features -> 1280
-        outs = (2,) + tuple(channels[:-1])                    # each block's output channels: 2, 16, 32, 64
+        outs = (c_out,) + tuple(channels[:-1])                # each block's output channels: 2 (FFT: 1), 16, 32, 64
         self.blocks = nn.Sequential(*[up_block(channels[i], outs[i], sizes[i], last=(i == 0))
                                       for i in reversed(range(len(channels)))])    # blocks 4, 3, 2, 1
 
@@ -90,15 +90,16 @@ class CNN2DEncoder(nn.Module):
     the 2D CNN's features by 10, always, with or without its PCA branch).
     Per picture: (1, 60, 60) -> (16, 29, 29) -> (32, 13, 13) -> (64, 5, 5) -> (128, 1, 1) -> 128 -> n_features."""
 
-    def __init__(self, n_features, side=60, channels=(16, 32, 64, 128)):
+    def __init__(self, n_features, side=60, channels=(16, 32, 64, 128), width=None):
         super().__init__()
+        width = width or side                                 # None = a square picture; spectrogram: side 40, width 28
         layers, c_in = [], 1                                  # 1 input channel: the picture
         for c in channels:
             layers.append(block2d(c_in, c))
             c_in = c
-            side = (side - 2) // 2                            # conv: -2, pool: /2
+            side, width = (side - 2) // 2, (width - 2) // 2   # conv: -2, pool: /2
         self.blocks = nn.Sequential(*layers)
-        self.linear = nn.Linear(c_in * side * side, n_features)    # 128 x 1 x 1 = 128 -> n_features
+        self.linear = nn.Linear(c_in * side * width, n_features)   # 128 x 1 x 1 = 128 -> n_features
 
     def forward(self, x):                                     # torch (B, 1, 60, 60) -> (B, n_features)
         return self.linear(self.blocks(x).flatten(1)) / 10    # OLD: features / 10
@@ -117,14 +118,15 @@ class CNN2DDecoder(nn.Module):
     """The CNN2DEncoder backwards: n_features numbers -> a rebuilt picture, flattened. Used only by AE.
     Per picture: n_features -> 128 -> (128, 1, 1) -> (64, 5, 5) -> (32, 13, 13) -> (16, 29, 29) -> (1, 60, 60) -> 3600."""
 
-    def __init__(self, n_features, side=60, channels=(16, 32, 64, 128)):
+    def __init__(self, n_features, side=60, channels=(16, 32, 64, 128), width=None):
         super().__init__()
+        width = width or side                                 # as in CNN2DEncoder
         sizes = []                                            # the encoder's size before each max-pool
         for _ in channels:
-            sizes.append(side - 2)                            # 58, 27, 11, 3
-            side = (side - 2) // 2
-        self.shape = (channels[-1], side, side)               # (128, 1, 1): where the encoder's blocks ended
-        self.linear = nn.Linear(n_features, channels[-1] * side * side)    # n_features -> 128
+            sizes.append((side - 2, width - 2))               # 58, 27, 11, 3 (both sides)
+            side, width = (side - 2) // 2, (width - 2) // 2
+        self.shape = (channels[-1], side, width)              # (128, 1, 1): where the encoder's blocks ended
+        self.linear = nn.Linear(n_features, channels[-1] * side * width)   # n_features -> 128
         outs = (1,) + tuple(channels[:-1])                    # each block's output channels: 1, 16, 32, 64
         layers = []
         for i in reversed(range(len(channels))):              # blocks 4, 3, 2, 1

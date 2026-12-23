@@ -1,0 +1,76 @@
+# ORACLE, FFT and spectrogram inputs, everything else as in the main results table: SMS with the channel kept and removed,
+# DMS as recorded, at 2, 32 and 62 ft, mode A, the 7 methods without the PCA branch. 18 variants x 7 methods = 126 runs:
+#     python run_experiments.py experiments/oracle_fft_spectrogram.yaml
+# Results: <results_dir>/<name>/<variant>/<mode>_<method>/, and summary_all.csv in each variant folder
+name: oracle_fft_spectrogram
+results_dir: results/2026-12-23
+
+# --- Data (SMS or DMS, the distance and the file are set per variant)
+transmitters: ["3123D52", "3123D54", "3123D64", "3123D65", "3123D70", "3123D76", "3123D78", "3123D79",
+               "3123D7B", "3123D7D", "3123D7E", "3123D80", "3123D89", "3123EFE", "3124E4A"]   # 16 minus 3123D58
+sizes: {A: [666, 84, 84]}        # per run: FIT, VAL, TEST -> 1,332 / 168 / 168 per radio, as WiSig per device
+raw_root: data/raw/oracle/KRI-16Devices-RawData
+
+# --- Split v2 (data/data_split.py): the same 5 folds as in the main results table (same devices, same seed)
+split: v2
+modes: [A]                       # A = both runs pooled
+test_day: null                   # mode B only
+n_val_devices: 3                 # only in VAL, as pretend-unknowns
+n_unknown: 1                     # unknown devices per fold (all different over the folds)
+n_folds: 5
+val_per_fold: true               # every fold draws its own validation devices (drawn with split_seed)
+split_seed: 0
+
+# --- Scaling: one number per fold, the 99.9th percentile over that fold's FIT windows of the FFT (or spectrogram) values
+scaling: fit
+
+# --- Detector, and the choices made on VAL
+k_grid: [10, 40, 80, 120, 160, 200, 240, 320, 480]   # K = the one with the best mean VAL ROC-AUC
+k_for_epoch: 160                 # KAN/CNN: the K used to rate each checked epoch on VAL
+threshold_rule: val_q95          # 95th percentile of the known VAL scores
+seed: 0
+device: cuda                     # KAN/CNN: cuda on a machine with a GPU, cpu otherwise
+
+# --- Variants: SMS kept (l2), SMS removed (eq) and DMS as recorded (noneq), each distance with both inputs
+variants:
+  sms_kept_2ft_fft:              {dataset: oracle_sms, version: l2, n_per_day: 990, distance: 2, data_file: data/processed/oracle_sms_2ft_990.npz, modality: spectrum, methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]}
+  sms_kept_2ft_spectrogram:      {dataset: oracle_sms, version: l2, n_per_day: 990, distance: 2, data_file: data/processed/oracle_sms_2ft_990.npz, modality: spectrogram, methods: [pca, kan_ae, kan_dc, kan_cl, cnn2d_ae, cnn2d_dc, cnn2d_cl]}
+  sms_removed_2ft_fft:           {dataset: oracle_sms, version: eq, n_per_day: 990, distance: 2, data_file: data/processed/oracle_sms_2ft_990.npz, modality: spectrum, methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]}
+  sms_removed_2ft_spectrogram:   {dataset: oracle_sms, version: eq, n_per_day: 990, distance: 2, data_file: data/processed/oracle_sms_2ft_990.npz, modality: spectrogram, methods: [pca, kan_ae, kan_dc, kan_cl, cnn2d_ae, cnn2d_dc, cnn2d_cl]}
+  dms_2ft_fft:                   {dataset: oracle_dms, version: noneq, n_per_day: 1000, distance: 2, data_file: data/processed/oracle_2ft_1000_dms.npz, modality: spectrum, methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]}
+  dms_2ft_spectrogram:           {dataset: oracle_dms, version: noneq, n_per_day: 1000, distance: 2, data_file: data/processed/oracle_2ft_1000_dms.npz, modality: spectrogram, methods: [pca, kan_ae, kan_dc, kan_cl, cnn2d_ae, cnn2d_dc, cnn2d_cl]}
+  sms_kept_32ft_fft:             {dataset: oracle_sms, version: l2, n_per_day: 990, distance: 32, data_file: data/processed/oracle_sms_32ft_990.npz, modality: spectrum, methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]}
+  sms_kept_32ft_spectrogram:     {dataset: oracle_sms, version: l2, n_per_day: 990, distance: 32, data_file: data/processed/oracle_sms_32ft_990.npz, modality: spectrogram, methods: [pca, kan_ae, kan_dc, kan_cl, cnn2d_ae, cnn2d_dc, cnn2d_cl]}
+  sms_removed_32ft_fft:          {dataset: oracle_sms, version: eq, n_per_day: 990, distance: 32, data_file: data/processed/oracle_sms_32ft_990.npz, modality: spectrum, methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]}
+  sms_removed_32ft_spectrogram:  {dataset: oracle_sms, version: eq, n_per_day: 990, distance: 32, data_file: data/processed/oracle_sms_32ft_990.npz, modality: spectrogram, methods: [pca, kan_ae, kan_dc, kan_cl, cnn2d_ae, cnn2d_dc, cnn2d_cl]}
+  dms_32ft_fft:                  {dataset: oracle_dms, version: noneq, n_per_day: 1000, distance: 32, data_file: data/processed/oracle_32ft_1000_dms.npz, modality: spectrum, methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]}
+  dms_32ft_spectrogram:          {dataset: oracle_dms, version: noneq, n_per_day: 1000, distance: 32, data_file: data/processed/oracle_32ft_1000_dms.npz, modality: spectrogram, methods: [pca, kan_ae, kan_dc, kan_cl, cnn2d_ae, cnn2d_dc, cnn2d_cl]}
+  sms_kept_62ft_fft:             {dataset: oracle_sms, version: l2, n_per_day: 990, distance: 62, data_file: data/processed/oracle_sms_62ft_990.npz, modality: spectrum, methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]}
+  sms_kept_62ft_spectrogram:     {dataset: oracle_sms, version: l2, n_per_day: 990, distance: 62, data_file: data/processed/oracle_sms_62ft_990.npz, modality: spectrogram, methods: [pca, kan_ae, kan_dc, kan_cl, cnn2d_ae, cnn2d_dc, cnn2d_cl]}
+  sms_removed_62ft_fft:          {dataset: oracle_sms, version: eq, n_per_day: 990, distance: 62, data_file: data/processed/oracle_sms_62ft_990.npz, modality: spectrum, methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]}
+  sms_removed_62ft_spectrogram:  {dataset: oracle_sms, version: eq, n_per_day: 990, distance: 62, data_file: data/processed/oracle_sms_62ft_990.npz, modality: spectrogram, methods: [pca, kan_ae, kan_dc, kan_cl, cnn2d_ae, cnn2d_dc, cnn2d_cl]}
+  dms_62ft_fft:                  {dataset: oracle_dms, version: noneq, n_per_day: 1000, distance: 62, data_file: data/processed/oracle_62ft_1000_dms.npz, modality: spectrum, methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]}
+  dms_62ft_spectrogram:          {dataset: oracle_dms, version: noneq, n_per_day: 1000, distance: 62, data_file: data/processed/oracle_62ft_1000_dms.npz, modality: spectrogram, methods: [pca, kan_ae, kan_dc, kan_cl, cnn2d_ae, cnn2d_dc, cnn2d_cl]}
+
+# --- Each method's settings, the same as for raw I/Q in the main results table (no PCA branch). cnn2d is the 2D CNN of
+#     the 2D picture with 3 of its 4 blocks (channels): the spectrogram (40 x 28) is too small for the 4th
+method_settings:
+  pca:       {feature_learner: pca, ml_approach: none, n_features: 20}
+  kan_ae:    {feature_learner: kan, ml_approach: ae, n_features: 20, grid_size: 10, spline_order: 4,
+              decoder_spline_order: 3, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  kan_dc:    {feature_learner: kan, ml_approach: dc, n_features: 20, grid_size: 10, spline_order: 4,
+              n_groups: 20, update_every: 20, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  kan_cl:    {feature_learner: kan, ml_approach: cl, n_features: 20, grid_size: 10, spline_order: 4,
+              n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn_ae:    {feature_learner: cnn, ml_approach: ae, n_features: 20,
+              n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  cnn_dc:    {feature_learner: cnn, ml_approach: dc, n_features: 20, n_groups: 20, update_every: 20,
+              n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn_cl:    {feature_learner: cnn, ml_approach: cl, n_features: 20,
+              n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn2d_ae:  {feature_learner: cnn2d, ml_approach: ae, n_features: 20, channels: [16, 32, 64],
+              n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  cnn2d_dc:  {feature_learner: cnn2d, ml_approach: dc, n_features: 20, channels: [16, 32, 64], n_groups: 20, update_every: 20,
+              n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn2d_cl:  {feature_learner: cnn2d, ml_approach: cl, n_features: 20, channels: [16, 32, 64],
+              n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}

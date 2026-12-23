@@ -1,0 +1,65 @@
+# WiSig, FFT and spectrogram inputs, everything else as in the main results table: channel removed, the 7 methods without
+# the PCA branch. SMS on the same days (mode A) and on a new day (mode B), DMS on the same days: (2 + 1) x 2 inputs x 7
+# methods = 42 runs. From the repo root:
+#     python run_experiments.py experiments/wisig_fft_spectrogram.yaml
+# Results: <results_dir>/<name>/<variant>/<mode>_<method>/, and summary_all.csv in each variant folder
+name: wisig_fft_spectrogram
+results_dir: results/2026-12-23
+
+# --- Data (SMS or DMS and the file are set per variant)
+dataset: wisig_sms
+equalized: true                  # the channel removed (stored as eq in both files)
+transmitters: ["5-1", "6-15", "7-11", "7-14", "8-3", "8-8", "10-11", "10-17",
+               "11-7", "12-20", "14-7", "14-10", "15-1", "16-16", "20-12", "20-19"]
+n_per_day: 500                   # windows per transmitter per day
+raw_root: data/raw/wisig_raw     # holds wifi_<day>/<k>.tar
+
+# --- Split v2 (data/data_split.py): the same 5 folds as in the main results table (same devices, same seed)
+split: v2
+modes: [A]                       # A = the 4 days pooled; B = FIT and VAL from 3 days, TEST from the last (set per variant)
+test_day: null                   # mode B only; null = the last day
+n_val_devices: 3                 # only in VAL, as pretend-unknowns
+n_unknown: 1                     # unknown devices per fold (all different over the folds)
+n_folds: 5
+val_per_fold: true               # every fold draws its own validation devices (drawn with split_seed)
+split_seed: 0
+
+# --- Scaling: one number per fold, the 99.9th percentile over that fold's FIT windows of the FFT (or spectrogram) values
+scaling: fit
+
+# --- Detector, and the choices made on VAL
+k_grid: [10, 40, 80, 120, 160, 200, 240, 320, 480]   # K = the one with the best mean VAL ROC-AUC
+k_for_epoch: 160                 # KAN/CNN: the K used to rate each checked epoch on VAL
+threshold_rule: val_q95          # 95th percentile of the known VAL scores
+seed: 0
+device: cuda                     # KAN/CNN: cuda on a machine with a GPU, cpu otherwise
+
+# --- Variants: SMS (same days and new day) and DMS (same days), each with both inputs
+variants:
+  sms_fft:          {modes: [A, B], scenario: sms, data_file: data/processed/wisig_16tx_500.npz, modality: spectrum, methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]}
+  sms_spectrogram:  {modes: [A, B], scenario: sms, data_file: data/processed/wisig_16tx_500.npz, modality: spectrogram, methods: [pca, kan_ae, kan_dc, kan_cl, cnn2d_ae, cnn2d_dc, cnn2d_cl]}
+  dms_fft:          {modes: [A], scenario: dms_consecutive, data_file: data/processed/wisig_16tx_500_dms_consecutive_eqsym.npz, modality: spectrum, methods: [pca, kan_ae, kan_dc, kan_cl, cnn_ae, cnn_dc, cnn_cl]}
+  dms_spectrogram:  {modes: [A], scenario: dms_consecutive, data_file: data/processed/wisig_16tx_500_dms_consecutive_eqsym.npz, modality: spectrogram, methods: [pca, kan_ae, kan_dc, kan_cl, cnn2d_ae, cnn2d_dc, cnn2d_cl]}
+
+# --- Each method's settings, the same as for raw I/Q in the main results table (no PCA branch). cnn2d is the 2D CNN of
+#     the 2D picture with 3 of its 4 blocks (channels): the spectrogram (40 x 28) is too small for the 4th
+method_settings:
+  pca:       {feature_learner: pca, ml_approach: none, n_features: 20}
+  kan_ae:    {feature_learner: kan, ml_approach: ae, n_features: 20, grid_size: 10, spline_order: 4,
+              decoder_spline_order: 3, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  kan_dc:    {feature_learner: kan, ml_approach: dc, n_features: 20, grid_size: 10, spline_order: 4,
+              n_groups: 20, update_every: 20, n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  kan_cl:    {feature_learner: kan, ml_approach: cl, n_features: 20, grid_size: 10, spline_order: 4,
+              n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn_ae:    {feature_learner: cnn, ml_approach: ae, n_features: 20,
+              n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  cnn_dc:    {feature_learner: cnn, ml_approach: dc, n_features: 20, n_groups: 20, update_every: 20,
+              n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn_cl:    {feature_learner: cnn, ml_approach: cl, n_features: 20,
+              n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}
+  cnn2d_ae:  {feature_learner: cnn2d, ml_approach: ae, n_features: 20, channels: [16, 32, 64],
+              n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001, noise_std: 0.1}
+  cnn2d_dc:  {feature_learner: cnn2d, ml_approach: dc, n_features: 20, channels: [16, 32, 64], n_groups: 20, update_every: 20,
+              n_epochs: 100, eval_every: 10, batch_size: 50, lr: 0.001}
+  cnn2d_cl:  {feature_learner: cnn2d, ml_approach: cl, n_features: 20, channels: [16, 32, 64],
+              n_epochs: 100, eval_every: 10, batch_size: 128, lr: 0.0001, temperature: 1.0, aug_std: 0.05}

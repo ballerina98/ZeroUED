@@ -55,7 +55,7 @@ def contrastive_loss(u_p, u_q, temperature):
 class CLTrainer:
     """Encoder + projection head (20 -> 20, ReLU, 20 -> 20), trained together; the head is thrown away after."""
 
-    def __init__(self, encoder, n_features, lr, batch_size, temperature, aug_std, seed, device):
+    def __init__(self, encoder, n_features, lr, batch_size, temperature, aug_std, seed, device, to_input=None):
         self.encoder = encoder.to(device)
         self.head = torch.nn.Sequential(torch.nn.Linear(n_features, n_features), torch.nn.ReLU(),
                                         torch.nn.Linear(n_features, n_features)).to(device)
@@ -63,6 +63,7 @@ class CLTrainer:
         self.temperature = temperature
         self.aug_std = aug_std
         self.device = device
+        self.to_input = to_input                                             # FFT, spectrogram: changed I/Q -> input        
         self.rng = np.random.default_rng(seed)                               # shuffling and augmentation choices
         self.optimizer = torch.optim.Adam(list(self.encoder.parameters()) + list(self.head.parameters()), lr=lr)
 
@@ -82,6 +83,8 @@ class CLTrainer:
                 x_p = augment(x, kind_p, self.rng, self.aug_std)             # B views p
                 base_q = x if kind_p == "rotation" else x_p                  # OLD QUIRK: noise/bias/amplifier
                 x_q = augment(base_q, kind_q, self.rng, self.aug_std)        #   changed x in place, so q starts from p
+                if self.to_input is not None:                                # FFT, spectrogram: the I/Q was changed as
+                    x_p, x_q = self.to_input(x_p), self.to_input(x_q)        #   for raw I/Q, now each view -> the input                
             u_p = self.head(self.encoder(x_p))                               # (B, 20)
             u_q = self.head(self.encoder(x_q))                               # (B, 20)
             loss = contrastive_loss(u_p, u_q, self.temperature)
